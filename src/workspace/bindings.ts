@@ -17,6 +17,7 @@ import { renameWithRetry } from '../fs-atomic.js'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { WORKSPACE_META_FILE, bindingsFile, pluginRoot, safeSegment } from '../paths.js'
+import { normalizeServerConfig, serializeServerConfig, type RemoteServerConfig } from '../remote-server/config.js'
 
 export interface RemoteBinding {
   /** 本地占位目录（绝对路径，创建时的原样写法）。 */
@@ -29,6 +30,11 @@ export interface RemoteBinding {
    * 旧绑定没有，会话接管时按路径映射推算并补写（见 ssh/path-view.ts 的 ensureExecRoot）。
    */
   execPath?: string
+  /**
+   * 远端 DSH Server 模式配置。**缺省 = 老的轻量 SSH（agentless）模式**，
+   * 老绑定文件里没有这个字段，读出来就是 undefined，行为与旧版本完全一致。
+   */
+  server?: RemoteServerConfig
   title: string
   createdAt: string
 }
@@ -39,6 +45,7 @@ interface MetaFile {
   hostId: string
   remotePath: string
   execPath?: string
+  server?: RemoteServerConfig
   title: string
   createdAt: string
 }
@@ -142,6 +149,10 @@ export class BindingStore {
         for (const b of parsed.bindings ?? []) {
           if (typeof b?.localPath === 'string' && typeof b.hostId === 'string' && typeof b.remotePath === 'string') {
             if (b.execPath !== undefined && typeof b.execPath !== 'string') delete b.execPath
+            // 老绑定没有 server 字段：保持 undefined（= agentless），不补默认值。
+            const server = normalizeServerConfig((b as { server?: unknown }).server)
+            if (server === undefined) delete (b as { server?: unknown }).server
+            else b.server = server
             map.set(pathKey(b.localPath), b)
           }
         }
@@ -200,6 +211,7 @@ export class BindingStore {
         hostId: meta.hostId,
         remotePath: meta.remotePath,
         ...(typeof meta.execPath === 'string' ? { execPath: meta.execPath } : {}),
+        ...(normalizeServerConfig(meta.server) === undefined ? {} : { server: normalizeServerConfig(meta.server) as RemoteServerConfig }),
         title: typeof meta.title === 'string' ? meta.title : path.basename(dir),
         createdAt: typeof meta.createdAt === 'string' ? meta.createdAt : new Date().toISOString()
       }
@@ -221,7 +233,7 @@ export class BindingStore {
    * （同一远程目录允许多条登记并存；不删旧登记也不动旧目录——已有会话的 cwd 还引用它，
    * 删了登记它们就静默失联）。目录段撞车（不同远程目录消毒后落到同一段）时追加短哈希区分。
    */
-  create(input: { hostId: string; endpoint: string; remotePath: string; title: string; execPath?: string }): RemoteBinding {
+  create(input: { hostId: string; endpoint: string; remotePath: string; title: string; execPath?: string; server?: RemoteServerConfig }): RemoteBinding {
     const dir = this.availableDir(input)
     const same = this.list().find(
       (b) =>
@@ -233,9 +245,33 @@ export class BindingStore {
     if (same !== undefined) {
       // 重新添加同一目录时带来了刚探测到的 exec 根：以它为准（旧登记可能没有或已过时）。
       if (input.execPath !== undefined && same.execPath !== input.execPath) this.setExecPath(same.localPath, input.execPath)
+      // 重新添加时带了 server 配置：更新它（用户在弹窗里改了连接模式）。
+      if (input.server !== undefined) this.setServer(same.localPath, input.server)
       return same
     }
     return this.freshRegistration(input, dir)
+  }
+
+  /**
+   * 登记 / 更新绑定的远端 Server 配置（映射表与占位目录 meta 一起写）。
+   * 传 undefined 表示回到 agentless 模式（删掉字段，与旧版本文件格式一致）。
+   */
+  setServer(localPath: string, server: RemoteServerConfig | undefined): void {
+    const b = this.load().get(pathKey(localPath))
+    if (b === undefined) return
+    if (server === undefined) delete b.server
+    else b.server = server
+    this.persist()
+    const metaPath = path.join(b.localPath, WORKSPACE_META_FILE)
+    try {
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as MetaFile
+      const serialized = serializeServerConfig(server)
+      if (serialized === undefined) delete meta.server
+      else meta.server = serialized as unknown as RemoteServerConfig
+      writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
+    } catch {
+      /* meta 缺失或损坏：映射表已更新，下次接管会话时仍可推算 */
+    }
   }
 
   /**
@@ -381,7 +417,10 @@ export class BindingStore {
   }
 
   /** 在给定目录落位：建目录、写 meta、登记并持久化（create 的共用尾段）。 */
-  private freshRegistration(input: { hostId: string; endpoint: string; remotePath: string; title: string; execPath?: string }, dir: string): RemoteBinding {
+  private freshRegistration(
+    input: { hostId: string; endpoint: string; remotePath: string; title: string; execPath?: string; server?: RemoteServerConfig },
+    dir: string
+  ): RemoteBinding {
     mkdirSync(dir, { recursive: true })
 
     // exec 根与 SFTP 根相同时不写字段，前缀为空的主机登记内容与旧版本一致。
@@ -391,6 +430,7 @@ export class BindingStore {
       hostId: input.hostId,
       remotePath: input.remotePath,
       ...execPath,
+      ...(input.server === undefined ? {} : { server: input.server }),
       title: input.title,
       createdAt: new Date().toISOString()
     }
@@ -400,6 +440,7 @@ export class BindingStore {
       hostId: binding.hostId,
       remotePath: binding.remotePath,
       ...execPath,
+      ...(input.server === undefined ? {} : { server: input.server }),
       title: binding.title,
       createdAt: binding.createdAt
     }
@@ -515,4 +556,33 @@ export function relativeToRoot(binding: RemoteBinding, remote: string): string {
   if (remote === root) return '.'
   if (root === '/') return remote.slice(1)
   return remote.startsWith(`${root}/`) ? remote.slice(root.length + 1) : remote
+}
+
+// ---------------------------------------------------------------- 单主机多工作区复用
+
+/**
+ * 同一台主机上启用 Server 模式的绑定分组。
+ *
+ * 判据是规范化主机键（`user@host:port`），与远程目录无关：同一台机器上
+ * /root/a 与 /root/b 共享同一个远端 `dsh web` 进程（它原生支持多工作区目录），
+ * 因此也共享同一份 {remotePort, localPort, token}。
+ *
+ * @returns hostKey → 该主机的绑定列表（只含启用了 Server 模式的绑定）
+ */
+export function groupServerBindings(
+  bindings: readonly RemoteBinding[],
+  hostOf: (hostId: string) => { username?: string | undefined; hostname: string; port?: number | undefined } | undefined,
+  hostKeyOf: (host: { username?: string | undefined; hostname: string; port?: number | undefined }) => string
+): Map<string, RemoteBinding[]> {
+  const out = new Map<string, RemoteBinding[]>()
+  for (const binding of bindings) {
+    if (binding.server === undefined || !binding.server.enabled) continue
+    const host = hostOf(binding.hostId)
+    if (host === undefined) continue
+    const key = hostKeyOf(host)
+    const list = out.get(key)
+    if (list === undefined) out.set(key, [binding])
+    else list.push(binding)
+  }
+  return out
 }

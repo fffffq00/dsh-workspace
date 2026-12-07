@@ -1,0 +1,384 @@
+/*
+ * @Description: 代理与工具卸载测试（头/token 重写、HTTP/WS 转发、Schema 发现与调用转发）
+ * @Author: YangHeng
+ * @FilePath: /dsh-workspace/src/remote-server/proxy-and-offload.test.ts
+ */
+import { describe, expect, it } from 'vitest'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
+import {
+  REMOTE_PROXY_PREFIX,
+  createRemoteProxyHandler,
+  hostKeyOfPath,
+  rewriteHeaders,
+  rewritePath
+} from './proxy.js'
+import {
+  BASE_TOOL_NAMES,
+  OffloadError,
+  createHttpTransport,
+  registerOffloadTools,
+  selectOffloadTools,
+  type RemoteToolSchema,
+  type ToolRegistryLike
+} from './offload.js'
+import { OFFLOAD_ROUTE_PREFIX, createOffloadHandler, projectSchema } from './offload-route.js'
+
+const target = { remotePort: 23456, token: 'secret-token' }
+
+describe('请求头与路径重写', () => {
+  it('Host / Origin 改成远端 authority，注入 Authorization 与 X-Forwarded-*', () => {
+    const headers = rewriteHeaders(
+      { host: '127.0.0.1:51234', origin: 'http://127.0.0.1:51234', accept: 'application/json', connection: 'keep-alive' },
+      target,
+      '127.0.0.1:51234'
+    )
+    expect(headers.host).toBe('127.0.0.1:23456')
+    expect(headers.origin).toBe('http://127.0.0.1:23456')
+    expect(headers.authorization).toBe('Bearer secret-token')
+    expect(headers['x-forwarded-host']).toBe('127.0.0.1:51234')
+    expect(headers.accept).toBe('application/json')
+    // 逐跳头必须剔除
+    expect(headers.connection).toBeUndefined()
+  })
+
+  it('已有 Authorization 时保留调用方的（工具端点用 offload token 而非启动 token）', () => {
+    const headers = rewriteHeaders({ authorization: 'Bearer offload-abc' }, target, undefined)
+    expect(headers.authorization).toBe('Bearer offload-abc')
+  })
+
+  it('路径前缀被剥掉，token 以远端为准覆盖', () => {
+    const path = rewritePath(`${REMOTE_PROXY_PREFIX}/${encodeURIComponent('root@h:22')}/api/state?x=1&token=forged`, target, `${REMOTE_PROXY_PREFIX}/${encodeURIComponent('root@h:22')}`)
+    expect(path.startsWith('/api/state?')).toBe(true)
+    expect(path).toContain('token=secret-token')
+    expect(path).not.toContain('forged')
+    expect(path).toContain('x=1')
+  })
+
+  it('hostKeyOfPath 解析主机键，非法时 undefined', () => {
+    expect(hostKeyOfPath(`${REMOTE_PROXY_PREFIX}/${encodeURIComponent('root@h:22')}/api/x`)).toBe('root@h:22')
+    expect(hostKeyOfPath(`${REMOTE_PROXY_PREFIX}/`)).toBeUndefined()
+    expect(hostKeyOfPath('/other/x')).toBeUndefined()
+  })
+})
+
+/** 起一个假远端，记录收到的请求。 */
+async function fakeUpstream(): Promise<{
+  port: number
+  requests: Array<{ method?: string; url?: string; headers: http.IncomingHttpHeaders; body: string }>
+  close(): Promise<void>
+}> {
+  const requests: Array<{ method?: string; url?: string; headers: http.IncomingHttpHeaders; body: string }> = []
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      requests.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') })
+      res.writeHead(200, { 'content-type': 'application/json', 'x-upstream': 'yes' })
+      res.end(JSON.stringify({ ok: true, path: req.url }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as AddressInfo).port
+  return {
+    port,
+    requests,
+    close: async () =>
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve())
+      })
+  }
+}
+
+describe('HTTP 反向代理', () => {
+  it('转发请求并把头改写成远端能接受的样子，响应原样回传', async () => {
+    const upstream = await fakeUpstream()
+    try {
+      const handler = createRemoteProxyHandler({ targetOf: () => ({ remotePort: upstream.port, token: 'tok' }) })
+      // 用一个最小的本地服务承载 handler，模拟宿主 webServer 的 prefix 路由
+      const local = http.createServer((req, res) => {
+        void handler(req, res)
+      })
+      await new Promise<void>((resolve) => local.listen(0, '127.0.0.1', () => resolve()))
+      const localPort = (local.address() as AddressInfo).port
+      try {
+        const response = await fetch(`http://127.0.0.1:${localPort}${REMOTE_PROXY_PREFIX}/${encodeURIComponent('root@h:22')}/api/state?q=1`, {
+          headers: { origin: `http://127.0.0.1:${localPort}` }
+        })
+        expect(response.status).toBe(200)
+        expect(response.headers.get('x-upstream')).toBe('yes')
+        const received = upstream.requests[0]
+        expect(received?.url).toBe('/api/state?q=1&token=tok')
+        expect(received?.headers.host).toBe(`127.0.0.1:${upstream.port}`)
+        expect(received?.headers.origin).toBe(`http://127.0.0.1:${upstream.port}`)
+        expect(received?.headers.authorization).toBe('Bearer tok')
+      } finally {
+        await new Promise<void>((resolve) => local.close(() => resolve()))
+      }
+    } finally {
+      await upstream.close()
+    }
+  })
+
+  it('未就绪的主机返回 503，按需建立失败返回 502', async () => {
+    const handler = createRemoteProxyHandler({ targetOf: () => undefined })
+    const local = http.createServer((req, res) => {
+      void handler(req, res)
+    })
+    await new Promise<void>((resolve) => local.listen(0, '127.0.0.1', () => resolve()))
+    try {
+      const port = (local.address() as AddressInfo).port
+      const res = await fetch(`http://127.0.0.1:${port}${REMOTE_PROXY_PREFIX}/h/api`)
+      expect(res.status).toBe(503)
+      const failing = createRemoteProxyHandler({
+        targetOf: () => undefined,
+        ensureReady: async () => {
+          throw new Error('引导失败')
+        }
+      })
+      const local2 = http.createServer((req, res) => {
+        void failing(req, res)
+      })
+      await new Promise<void>((resolve) => local2.listen(0, '127.0.0.1', () => resolve()))
+      try {
+        const res2 = await fetch(`http://127.0.0.1:${(local2.address() as AddressInfo).port}${REMOTE_PROXY_PREFIX}/h/api`)
+        expect(res2.status).toBe(502)
+        expect(await res2.text()).toContain('引导失败')
+      } finally {
+        await new Promise<void>((resolve) => local2.close(() => resolve()))
+      }
+    } finally {
+      await new Promise<void>((resolve) => local.close(() => resolve()))
+    }
+  })
+})
+
+describe('工具 Schema 发现与转发（tool-offload）', () => {
+  const schemas: RemoteToolSchema[] = [
+    { name: 'code_context', description: '结构化代码上下文', parameters: { type: 'object', properties: {} } },
+    { name: 'codegraph', description: '代码图查询', parameters: { type: 'object', properties: {} } },
+    { name: 'read', description: '本地底座工具，必须排除', parameters: { type: 'object' } },
+    { name: 'bash', description: '底座工具', parameters: { type: 'object' } }
+  ]
+
+  it('底座工具永不被接管', () => {
+    const selected = selectOffloadTools(schemas)
+    expect(selected.map((s) => s.name)).toEqual(['code_context', 'codegraph'])
+    expect(BASE_TOOL_NAMES).toContain('read')
+    expect(BASE_TOOL_NAMES).toContain('bash')
+  })
+
+  it('allow / deny 可进一步收窄', () => {
+    expect(selectOffloadTools(schemas, { allow: ['codegraph'] }).map((s) => s.name)).toEqual(['codegraph'])
+    expect(selectOffloadTools(schemas, { deny: ['codegraph'] }).map((s) => s.name)).toEqual(['code_context'])
+  })
+
+  it('registerOffloadTools 注册同名工具并把调用转发出去', async () => {
+    const registered: Array<{ name: string; execute: (args: unknown, exec: { signal: AbortSignal }) => Promise<unknown> }> = []
+    const registry: ToolRegistryLike = {
+      register(definition) {
+        registered.push(definition as never)
+        return () => undefined
+      }
+    }
+    const calls: Array<{ name: string; args: unknown }> = []
+    const dispose = registerOffloadTools({
+      registry,
+      transport: {
+        async list() {
+          return schemas
+        },
+        async call(name, args) {
+          calls.push({ name, args })
+          return { name, echo: args }
+        }
+      }
+    })
+    // 注册是异步的（拉清单），等一个微任务周期
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(registered.map((r) => r.name)).toEqual(['code_context', 'codegraph'])
+    const value = await registered[0]?.execute({ query: 'x' }, { signal: new AbortController().signal })
+    expect(value).toEqual({ name: 'code_context', echo: { query: 'x' } })
+    expect(calls).toEqual([{ name: 'code_context', args: { query: 'x' } }])
+    dispose()
+  })
+
+  it('已取消的调用直接拒绝，不发请求', async () => {
+    const registered: Array<{ execute: (args: unknown, exec: { signal: AbortSignal }) => Promise<unknown> }> = []
+    const registry: ToolRegistryLike = {
+      register(definition) {
+        registered.push(definition as never)
+        return () => undefined
+      }
+    }
+    let called = false
+    registerOffloadTools({
+      registry,
+      transport: {
+        async list() {
+          return [schemas[0] as RemoteToolSchema]
+        },
+        async call() {
+          called = true
+          return null
+        }
+      }
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const controller = new AbortController()
+    controller.abort()
+    await expect(registered[0]?.execute({}, { signal: controller.signal })).rejects.toThrow(/取消/)
+    expect(called).toBe(false)
+  })
+
+  it('createHttpTransport 走真实 HTTP：list 拿 schema，call 返回 value，错误带 code', async () => {
+    const server = http.createServer((req, res) => {
+      if (req.url?.startsWith(`${OFFLOAD_ROUTE_PREFIX}/list`)) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ tools: schemas }))
+        return
+      }
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { name: string }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        if (body.name === 'boom') res.end(JSON.stringify({ error: { message: '索引未就绪', code: 'INDEX_NOT_READY' } }))
+        else res.end(JSON.stringify({ value: { name: body.name } }))
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    try {
+      const transport = createHttpTransport({ localPort: (server.address() as AddressInfo).port, token: 'offload-tok' })
+      expect((await transport.list()).map((s) => s.name)).toContain('codegraph')
+      expect(await transport.call('codegraph', { op: 'query' })).toEqual({ name: 'codegraph' })
+      await expect(transport.call('boom', {})).rejects.toBeInstanceOf(OffloadError)
+      await expect(transport.call('boom', {})).rejects.toThrow(/索引未就绪/)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+})
+
+describe('远端 offload 端点', () => {
+  function makeTools() {
+    const executed: Array<{ name: string; args: unknown }> = []
+    return {
+      executed,
+      tools: {
+        definitions: () => [
+          { name: 'code_context', description: 'd', parameters: { type: 'object' }, execute: async (args: unknown) => ({ ok: args }) },
+          { name: 'read', description: 'base', parameters: { type: 'object' }, execute: async () => 'base' }
+        ],
+        schemas: () => [],
+        get: (name: string) =>
+          name === 'code_context'
+            ? { name, description: 'd', parameters: { type: 'object' }, execute: async (args: unknown) => {
+                executed.push({ name, args })
+                return { ok: args }
+              } }
+            : undefined
+      }
+    }
+  }
+
+  async function withServer(
+    handler: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>,
+    fn: (port: number) => Promise<void>
+  ): Promise<void> {
+    const server = http.createServer((req, res) => {
+      void handler(req, res)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    try {
+      await fn((server.address() as AddressInfo).port)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+
+  it('令牌错误 / 缺失返回 401', async () => {
+    const { tools } = makeTools()
+    await withServer(createOffloadHandler({ token: 'right', tools: () => tools }), async (port) => {
+      const res = await fetch(`http://127.0.0.1:${port}${OFFLOAD_ROUTE_PREFIX}/list`, { headers: { authorization: 'Bearer wrong' } })
+      expect(res.status).toBe(401)
+      const noToken = await fetch(`http://127.0.0.1:${port}${OFFLOAD_ROUTE_PREFIX}/list`)
+      expect(noToken.status).toBe(401)
+    })
+  })
+
+  it('list 排除底座工具；call 转发执行并回传 value', async () => {
+    const { tools, executed } = makeTools()
+    await withServer(createOffloadHandler({ token: 'tok', tools: () => tools }), async (port) => {
+      const list = await fetch(`http://127.0.0.1:${port}${OFFLOAD_ROUTE_PREFIX}/list`, { headers: { authorization: 'Bearer tok' } })
+      const body = (await list.json()) as { tools: Array<{ name: string }> }
+      expect(body.tools.map((t) => t.name)).toEqual(['code_context'])
+
+      const call = await fetch(`http://127.0.0.1:${port}${OFFLOAD_ROUTE_PREFIX}/call`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok', 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'code_context', args: { query: 'q' } })
+      })
+      expect(call.status).toBe(200)
+      expect(await call.json()).toEqual({ value: { ok: { query: 'q' } } })
+      expect(executed).toEqual([{ name: 'code_context', args: { query: 'q' } }])
+    })
+  })
+
+  it('底座工具与未知工具被拒绝', async () => {
+    const { tools } = makeTools()
+    await withServer(createOffloadHandler({ token: 'tok', tools: () => tools }), async (port) => {
+      const base = await fetch(`http://127.0.0.1:${port}${OFFLOAD_ROUTE_PREFIX}/call`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok' },
+        body: JSON.stringify({ name: 'read', args: {} })
+      })
+      expect(base.status).toBe(403)
+      const unknown = await fetch(`http://127.0.0.1:${port}${OFFLOAD_ROUTE_PREFIX}/call`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok' },
+        body: JSON.stringify({ name: 'nope', args: {} })
+      })
+      expect(unknown.status).toBe(404)
+    })
+  })
+
+  it('工具执行抛错时以 error 字段返回（HTTP 200，便于本地还原原始信息）', async () => {
+    const tools = {
+      definitions: () => [
+        {
+          name: 'codegraph',
+          description: 'd',
+          parameters: { type: 'object' },
+          execute: async () => {
+            throw Object.assign(new Error('图未建立'), { code: 'GRAPH_EMPTY' })
+          }
+        }
+      ],
+      schemas: () => [],
+      get: () => undefined
+    }
+    await withServer(createOffloadHandler({ token: 'tok', tools: () => tools }), async (port) => {
+      const res = await fetch(`http://127.0.0.1:${port}${OFFLOAD_ROUTE_PREFIX}/call`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok' },
+        body: JSON.stringify({ name: 'codegraph', args: {} })
+      })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ error: { message: '图未建立', code: 'GRAPH_EMPTY' } })
+    })
+  })
+
+  it('projectSchema 只投影模型可见字段', () => {
+    expect(
+      projectSchema({
+        name: 'code_context',
+        description: 'd',
+        parameters: { type: 'object' },
+        output: { schema: { type: 'object' } },
+        execute: () => undefined
+      })
+    ).toEqual({ name: 'code_context', description: 'd', parameters: { type: 'object' }, output: { type: 'object' } })
+    expect(projectSchema({ description: 'no name' })).toBeUndefined()
+  })
+})

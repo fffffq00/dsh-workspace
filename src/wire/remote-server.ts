@@ -1,0 +1,79 @@
+/*
+ * @Description: 远端 Server 模式的线缆类型（宿主与浏览器共享，纯类型 + 纯常量）
+ * @Author: YangHeng
+ * @FilePath: /dsh-workspace/src/wire/remote-server.ts
+ *
+ * 浏览器 bundle 会 import 本文件，所以这里不能出现任何 node: 模块。
+ */
+
+/** 连接模式（UI 三选一）。 */
+export type WireConnectionMode = 'agentless' | 'full-proxy' | 'tool-offload'
+
+/** 前端展示的 Server 状态。 */
+export type WireServerPhase = 'idle' | 'bootstrapping' | 'connecting' | 'ready' | 'reconnecting' | 'error'
+
+/** 单个主机（hostKey）的 Server 状态。 */
+export interface RemoteServerStatusView {
+  /** 规范化主机键 `user@host:port`。 */
+  hostKey: string
+  hostId: string
+  phase: WireServerPhase
+  submode: 'full-proxy' | 'tool-offload'
+  remotePort?: number
+  localPort?: number
+  /** 已连接时的直接访问地址（新标签页入口，含 token）。 */
+  url?: string
+  /** 引导 / 连接过程的最新一步。 */
+  step?: string
+  reconnectCount: number
+  lastError?: string
+  /** 失败时远端日志尾部。 */
+  logTail?: string
+  /** 该主机下挂了多少个工作区（多工作区复用提示）。 */
+  workspaces: number
+}
+
+/** 运维动作。 */
+export type RemoteServerAction = 'ensure' | 'restart' | 'logs' | 'sync-plugins' | 'disconnect'
+
+export interface RemoteServerActionResult {
+  status: RemoteServerStatusView
+  /** logs 动作的日志正文。 */
+  log?: string
+  /** sync-plugins 的结果说明。 */
+  step?: string
+}
+
+/** 工作区视图里附带的 Server 摘要（侧边栏据此显示状态点与菜单）。 */
+export interface RemoteWorkspaceServerView {
+  enabled: boolean
+  submode: 'full-proxy' | 'tool-offload'
+  remotePort?: number
+  localPort?: number
+  autoSyncPlugins: boolean
+  /** 实时状态（未懒加载时为 idle）。 */
+  phase: WireServerPhase
+  /** 新标签页入口（ready 时才有）。 */
+  url?: string
+  lastError?: string
+}
+
+/** 新建 / 编辑工作区时的 serverMode 输入。 */
+export interface SaveServerModeInput {
+  enabled: boolean
+  submode: 'full-proxy' | 'tool-offload'
+  autoSyncPlugins?: boolean
+  /** 安装 dsh 与插件时内联的 HTTP 代理。 */
+  proxy?: string
+  /** 远端 dsh 安装命令（留空用默认）。 */
+  installCommand?: string
+  /** 远端 dsh-workspace 安装来源。 */
+  workspaceSource?: { kind: 'tarball' } | { kind: 'git'; url: string } | { kind: 'npm'; spec: string }
+}
+
+/** 三种模式的展示名（UI 与日志共用）。 */
+export const CONNECTION_MODE_LABELS: Record<WireConnectionMode, { zh: string; en: string }> = {
+  agentless: { zh: '轻量 SSH 模式', en: 'Lightweight SSH' },
+  'full-proxy': { zh: '远端 DSH Server（完整代理）', en: 'Remote DSH Server (full proxy)' },
+  'tool-offload': { zh: '远端 DSH Server（仅工具卸载）', en: 'Remote DSH Server (tool offload)' }
+}

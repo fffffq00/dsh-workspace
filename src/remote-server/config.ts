@@ -1,0 +1,235 @@
+/*
+ * @Description: 远端 DSH Server 模式的绑定配置（serverMode 扩展字段）与主机级去重键
+ * @Author: YangHeng
+ * @FilePath: /dsh-workspace/src/remote-server/config.ts
+ *
+ * 老工作区没有 server 字段时一律按 agentless 处理：本文件只负责把「缺字段 / 半截字段 /
+ * 非法字段」归一成一份可用的配置，绝不改旧绑定的其余语义（路径、exec 根、标题都不动）。
+ *
+ * 单主机多工作区复用同一个远端进程：去重键是规范化的 `user@host:port`，
+ * 与本地占位目录、远程目录都无关 —— 同一台机器上不同文件夹共享同一份 {remotePort, token}。
+ */
+
+/** 远端 Server 的子模式。 */
+export type RemoteServerSubmode = 'full-proxy' | 'tool-offload'
+
+/** 连接模式（含默认的轻量 SSH 模式）。 */
+export type WorkspaceConnectionMode = 'agentless' | RemoteServerSubmode
+
+/**
+ * 远端安装 dsh-workspace 的来源。
+ * 本插件尚未发布到公网 npm，所以默认必须由本地 `npm pack` 出 tarball 再上传安装；
+ * 也允许填 Git 仓库地址（远端可访问外网时更省事）。
+ */
+export type WorkspaceInstallSource =
+  | { kind: 'tarball' }
+  | { kind: 'git'; url: string }
+  | { kind: 'npm'; spec: string }
+
+/** 绑定上的 serverMode 扩展字段（老工作区无此字段 = agentless）。 */
+export interface RemoteServerConfig {
+  enabled: boolean
+  /** 默认 full-proxy。 */
+  submode: RemoteServerSubmode
+  /** 远端 `dsh web` 监听端口；未记录时由引导器探测 / 分配。 */
+  remotePort?: number
+  /** 本地隧道端口；未记录时由隧道管理器分配并在会话期间保持不变。 */
+  localPort?: number
+  /** 远端 `dsh web` 的进程级启动 token（每次启动都会变，必须从日志解析后回写）。 */
+  token?: string
+  /** tool-offload 端点的共享令牌（由引导器生成并注入远端守护进程环境）。 */
+  offloadToken?: string
+  /** 是否自动把本地 web profile 的插件清单同步到远端。 */
+  autoSyncPlugins?: boolean
+  /** 安装 dsh / 插件时内联的 HTTP 代理（例如 http://10.7.26.129:7890）；空 = 不用代理。 */
+  proxy?: string
+  /** 远端安装 dsh 的命令模板，默认 `npm install -g @deepseek-ai/dsh`。 */
+  installCommand?: string
+  /** 远端安装 dsh-workspace 的来源。 */
+  workspaceSource?: WorkspaceInstallSource
+  /** 自定义远端 dsh 可执行文件名 / 路径（默认 PATH 里的 dsh）。 */
+  dshBin?: string
+}
+
+/** 新建工作区时的默认 serverMode 配置。 */
+export const DEFAULT_SERVER_CONFIG: Readonly<RemoteServerConfig> = Object.freeze({
+  enabled: true,
+  submode: 'full-proxy',
+  autoSyncPlugins: true
+})
+
+/** agentless（未启用）时的占位配置。 */
+export const AGENTLESS_CONFIG: Readonly<RemoteServerConfig> = Object.freeze({
+  enabled: false,
+  submode: 'full-proxy'
+})
+
+function str(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.length > max) return undefined
+  return trimmed
+}
+
+function portOf(value: unknown): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN
+  if (!Number.isInteger(n) || n < 1 || n > 65535) return undefined
+  return n
+}
+
+function submodeOf(value: unknown): RemoteServerSubmode {
+  return value === 'tool-offload' ? 'tool-offload' : 'full-proxy'
+}
+
+function installSourceOf(value: unknown): WorkspaceInstallSource | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const raw = value as Record<string, unknown>
+  if (raw.kind === 'git') {
+    const url = str(raw.url, 2000)
+    return url === undefined ? undefined : { kind: 'git', url }
+  }
+  if (raw.kind === 'npm') {
+    const spec = str(raw.spec, 500)
+    return spec === undefined ? undefined : { kind: 'npm', spec }
+  }
+  if (raw.kind === 'tarball') return { kind: 'tarball' }
+  return undefined
+}
+
+/**
+ * 把任意来源的字段归一成配置。
+ * - 完全缺失（undefined / null / 非对象）→ undefined（调用方按 agentless 处理）
+ * - `enabled` 缺省为 true（只要写了 serverMode 就是想要这个模式）
+ */
+export function normalizeServerConfig(input: unknown): RemoteServerConfig | undefined {
+  if (typeof input !== 'object' || input === null) return undefined
+  const raw = input as Record<string, unknown>
+  const enabled = raw.enabled !== false
+  const config: RemoteServerConfig = {
+    enabled,
+    submode: submodeOf(raw.submode)
+  }
+  const remotePort = portOf(raw.remotePort)
+  if (remotePort !== undefined) config.remotePort = remotePort
+  const localPort = portOf(raw.localPort)
+  if (localPort !== undefined) config.localPort = localPort
+  const token = str(raw.token, 4000)
+  if (token !== undefined) config.token = token
+  const offloadToken = str(raw.offloadToken, 4000)
+  if (offloadToken !== undefined) config.offloadToken = offloadToken
+  if (typeof raw.autoSyncPlugins === 'boolean') config.autoSyncPlugins = raw.autoSyncPlugins
+  const proxy = str(raw.proxy, 2000)
+  if (proxy !== undefined) config.proxy = proxy
+  const installCommand = str(raw.installCommand, 4000)
+  if (installCommand !== undefined) config.installCommand = installCommand
+  const workspaceSource = installSourceOf(raw.workspaceSource)
+  if (workspaceSource !== undefined) config.workspaceSource = workspaceSource
+  const dshBin = str(raw.dshBin, 500)
+  if (dshBin !== undefined) config.dshBin = dshBin
+  return config
+}
+
+/** 只把有意义的字段写回绑定（不写 undefined，保证老文件格式不变）。 */
+export function serializeServerConfig(config: RemoteServerConfig | undefined): Record<string, unknown> | undefined {
+  if (config === undefined) return undefined
+  const out: Record<string, unknown> = { enabled: config.enabled, submode: config.submode }
+  if (config.remotePort !== undefined) out.remotePort = config.remotePort
+  if (config.localPort !== undefined) out.localPort = config.localPort
+  if (config.token !== undefined) out.token = config.token
+  if (config.offloadToken !== undefined) out.offloadToken = config.offloadToken
+  if (config.autoSyncPlugins !== undefined) out.autoSyncPlugins = config.autoSyncPlugins
+  if (config.proxy !== undefined) out.proxy = config.proxy
+  if (config.installCommand !== undefined) out.installCommand = config.installCommand
+  if (config.workspaceSource !== undefined) out.workspaceSource = config.workspaceSource
+  if (config.dshBin !== undefined) out.dshBin = config.dshBin
+  return out
+}
+
+/** 该绑定是否启用远端 Server 模式。 */
+export function serverEnabled(config: RemoteServerConfig | undefined): boolean {
+  return config !== undefined && config.enabled
+}
+
+/** 该绑定的连接模式（供 UI 与工具路由判断）。 */
+export function connectionModeOf(config: RemoteServerConfig | undefined): WorkspaceConnectionMode {
+  if (config === undefined || !config.enabled) return 'agentless'
+  return config.submode
+}
+
+// ---------------------------------------------------------------- 主机级去重键
+
+/**
+ * 规范化主机键：`user@host:port`。
+ * - 用户缺省按 `root`（与 SSH 默认登录用户一致，避免同机因写法不同被当成两台）
+ * - 端口缺省按 22
+ * - 主机名小写（DNS 不区分大小写）
+ * 只用字面量，不做 DNS 解析：解析会引入网络等待，而且 NAT / 别名场景下反而可能合并错。
+ */
+export function hostKeyOf(host: { username?: string | undefined; hostname: string; port?: number | undefined }): string {
+  const user = (host.username ?? 'root').trim().toLowerCase() || 'root'
+  const name = host.hostname.trim().toLowerCase()
+  const port = host.port === undefined ? 22 : host.port
+  return `${user}@${name}:${port}`
+}
+
+/** 把用户手写的 `user@host:port` 规范成同一形式（缺字段时补默认值）。 */
+export function normalizeHostKey(input: string): string {
+  const text = input.trim()
+  const at = text.lastIndexOf('@')
+  const user = at >= 0 ? text.slice(0, at) : ''
+  const rest = at >= 0 ? text.slice(at + 1) : text
+  // IPv6 字面量用方括号：`[::1]:22`
+  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(rest)
+  const plain = /^([^:]+)(?::(\d+))?$/.exec(rest)
+  const hostname = bracketed?.[1] ?? plain?.[1] ?? rest
+  const portText = bracketed?.[2] ?? plain?.[2]
+  const port = portText === undefined ? undefined : Number(portText)
+  return hostKeyOf({ ...(user === '' ? {} : { username: user }), hostname, ...(port === undefined ? {} : { port }) })
+}
+
+// ---------------------------------------------------------------- 配置同步过滤
+
+/** 值是否像一个 Windows 专属路径（盘符或反斜杠）。 */
+export function looksLikeWindowsPath(value: string): boolean {
+  if (/^[a-zA-Z]:[\\/]/.test(value)) return true
+  if (value.startsWith('\\\\')) return true
+  // 反斜杠是 Windows 路径的分隔符；POSIX 路径里几乎不会出现（转义场景由上层负责）。
+  return value.includes('\\')
+}
+
+/**
+ * 深拷贝一份配置，丢掉 Windows 专属路径字段。
+ *
+ * 远端是 Linux，把 `C:\Users\...` 这类值同步过去只会污染配置（例如插件把本地缓存目录
+ * 写成盘符路径）。对象字段名命中 `*Path` / `*Dir` / `*Root` 且值像 Windows 路径时整条删除；
+ * 数组里的同类值同样剔除；其余字段原样保留。
+ */
+export function filterWindowsPaths<T>(value: T): T {
+  return filterValue(value) as T
+}
+
+const PATHISH_KEY = /(path|dir|directory|root|folder|file|home|cache)$/i
+
+function filterValue(value: unknown): unknown {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) {
+    // 数组元素没有字段名可判断：只要是 Windows 路径就剔除（路径列表是典型场景）。
+    return value
+      .filter((item) => !(typeof item === 'string' && looksLikeWindowsPath(item)))
+      .map(filterValue)
+      .filter((item) => item !== REMOVE)
+  }
+  if (typeof value === 'object' && value !== null) {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      const filtered = filterValue(item)
+      if (filtered === REMOVE) continue
+      if (PATHISH_KEY.test(key) && typeof item === 'string' && looksLikeWindowsPath(item)) continue
+      out[key] = filtered
+    }
+    return out
+  }
+  return value
+}
+
+const REMOVE = Symbol('remove')

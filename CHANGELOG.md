@@ -4,6 +4,18 @@
 
 ## 未发布
 
+### 远端 DSH Server 模式（新增，默认关闭，老工作区行为完全不变）
+
+- 新增第三种工作区连接模式：创建远程工作区时可选「远端 DSH Server（完整代理）」或「远端 DSH Server（仅工具卸载）」。绑定里新增可选字段 `server`（`{ enabled, submode, remotePort?, localPort?, token?, autoSyncPlugins?, proxy?, installCommand?, workspaceSource?, dshBin? }`）；**没有该字段的旧绑定一律按原来的轻量 SSH（agentless）模式处理**，映射表与占位目录 meta 的旧格式不被改写（`src/remote-server/config.ts`、`src/workspace/bindings.ts`）。
+- 单主机多工作区复用：同一台机器（按规范化的 `user@host:port` 识别）全局只运行一个远端 `dsh web` 进程，该主机下的所有工作区共享同一份 `remotePort` / `localPort` / `token`；新建同主机工作区时直接继承已有端口，不再重复引导（`groupServerBindings`、`sharedServerPorts`）。
+- 远端引导器 `RemoteServerBootstrapper`：非交互 SSH 会话显式注入 PATH（nvm / pnpm / local / conda 等）；按需 `npm install -g @deepseek-ai/dsh`（可内联代理，不写远端 dotfile）；可选同步本地 web profile 的插件清单（排除本插件与 `@deepseek-ai/*` 内置 bundle，剔除 `link:` / `file:` 本地路径）；用 `flock`（无则降级 `mkdir` 原子目录锁）串行化并发引导；读 `~/.dsh/remote-server.json` 并用 `kill -0` + `ps -o stat=`（排除 `STAT=Z` 僵尸）+ 端口探活判断复用；`setsid nohup dsh web --no-open --host 127.0.0.1 --port <free>` 拉起，轮询日志正则提取实际端口与 `?token=`（30s 超时，失败把最后 30 行抛给前端）（`src/remote-server/bootstrapper.ts`、`state.ts`、`shell.ts`）。
+- 高可用隧道管理器 `TunnelManager`：复用现有 SSH 主机配置（密码 / 私钥 / Agent / ProxyJump / 非标端口），本地 `127.0.0.1:0` 动态分配端口 → 远端 `127.0.0.1:<remotePort>`；**懒加载**（进入工作区才连接）；断线自愈并**保持原 localPort**（浏览器 cookie 绑定 authority，换端口等于重新登录）；插件卸载 / DSH 退出时销毁全部监听与活动连接，杜绝 Windows 孤儿进程（`src/remote-server/tunnel-manager.ts`）。
+- 协议级反向代理：`/_dsh_remote/<hostKey>/*` 的 HTTP（含 SSE 流式）与 WebSocket 升级转发，重写 `Host` / `Origin` 为 `http://127.0.0.1:<remotePort>` 并注入远端 token（`src/remote-server/proxy.ts`）。注意：远端 DSH 前端使用绝对路径与按 authority 绑定的 SameSite cookie，整站前缀代理不可行，因此 full-proxy 的入口是「新标签页打开 `http://127.0.0.1:<localPort>/?token=…`」，代理只服务诊断与工具端点。
+- tool-offload：本地会话通过 SSH 隧道从远端拉取工具 Schema（`/_dshws_tools/list`）并注册同名工具，执行转发到远端（`/_dshws_tools/call`）；底座工具（read / write / edit / bash / glob / grep …）**永不**被接管，仍走本插件自己的远程通道；端点要求 loopback + Bearer 令牌（`src/remote-server/offload.ts`、`offload-route.ts`）。
+- 远端安装本插件：默认「本地 `npm pack` → SFTP 上传 → `dsh plugin --profile web add <tgz>`」（内网 GPU 节点无需访问 npm registry），也支持 git / npm 来源；远端 profile 已有本插件时跳过（`src/remote-server/workspace-install.ts`、`host.ts`）。
+- 前端：添加远程工作区弹窗新增「连接模式」三选一 + 「自动同步本地插件」勾选 + 高级选项（代理 / 安装命令 / 安装来源）；工作区页新增「远端服务」分区，展示状态（未连接 / 初始化远端中… / 已连接 (localPort → remotePort) / 重连中 / 错误）与运维操作（连接、重启远端 Server、查看远端日志、立即同步插件、断开隧道、新标签页打开）（`src/client/page/RemoteServerPane.tsx`、`AddWorkspaceFlow.tsx`）。
+- 新增配置项：`remoteServerProxy`（安装用代理，默认空）、`remoteServerLaunchTimeoutSeconds`（引导等待上限，默认 60s）。
+- 测试：新增 `src/remote-server/*.test.ts`（引导器与日志解析 / 僵尸进程判定 / Windows 路径过滤、隧道分配与自愈回收、代理头与 token 重写、offload Schema 发现与调用转发、服务编排与单主机复用），并补充 `bindings.test.ts` 的 serverMode 向后兼容与主机级去重用例。
 ## 0.14.0（2026-11-23）
 
 - 新增：独立的手机 H5 页面 `/dsh-workspace/m/`（只能经「远程访问」反向代理打开，受登录 cookie 保护，本机直连返回 404）。不加载宿主 Web 外壳，自带 React 独立打包、按面板分片懒加载并预压缩 gzip，首屏入口 gzip 约 56KB（原外壳主包约 970KB 且未压缩）。手机访问首页时代理 302 跳到 H5；页面菜单「切换桌面版」写入 `dshws_desktop` cookie，30 天内不再跳转。

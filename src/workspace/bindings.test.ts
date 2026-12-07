@@ -16,8 +16,10 @@ import {
   relativeToRoot,
   remotePathSegments,
   remoteWorkspacesRoot,
+  groupServerBindings,
   toRemotePath
 } from './bindings.js'
+import { hostKeyOf } from '../remote-server/config.js'
 import { WORKSPACE_META_FILE, bindingsFile } from '../paths.js'
 
 let sandbox: string
@@ -380,5 +382,105 @@ describe('isLocalHostPath（allowLocalFiles 的路径判定，与 toRemotePath �
 
   it('非字符串输入按不算本机处理（与工具参数缺省一致）', () => {
     expect(isLocalHostPath(b, undefined as unknown as string)).toBe(false)
+  })
+})
+
+describe('serverMode（远端 DSH Server 模式）向后兼容与主机级复用', () => {
+  it('老绑定没有 server 字段：读出来仍是 undefined，文件格式不被改写', () => {
+    const store = new BindingStore()
+    const b = store.create(input)
+    expect(b.server).toBeUndefined()
+    const raw = JSON.parse(readFileSync(bindingsFile(), 'utf8')) as { bindings: Array<Record<string, unknown>> }
+    expect(raw.bindings[0]).not.toHaveProperty('server')
+    expect(JSON.parse(readFileSync(path.join(b.localPath, WORKSPACE_META_FILE), 'utf8'))).not.toHaveProperty('server')
+  })
+
+  it('创建时带 serverMode：映射表与 meta 都写入，resolve 后仍能读到', () => {
+    const store = new BindingStore()
+    const b = store.create({ ...input, server: { enabled: true, submode: 'tool-offload', autoSyncPlugins: true } })
+    expect(b.server).toMatchObject({ enabled: true, submode: 'tool-offload', autoSyncPlugins: true })
+    expect(store.resolve(b.localPath)?.server?.submode).toBe('tool-offload')
+    const meta = JSON.parse(readFileSync(path.join(b.localPath, WORKSPACE_META_FILE), 'utf8'))
+    expect(meta.server).toMatchObject({ enabled: true, submode: 'tool-offload' })
+  })
+
+  it('映射表丢失时从 meta 自愈出 server 字段', () => {
+    const store = new BindingStore()
+    const b = store.create({ ...input, server: { enabled: true, submode: 'full-proxy', remotePort: 23456, token: 't' } })
+    rmSync(bindingsFile(), { force: true })
+    const recovered = new BindingStore().resolve(b.localPath)
+    expect(recovered?.server).toMatchObject({ enabled: true, submode: 'full-proxy', remotePort: 23456, token: 't' })
+  })
+
+  it('setServer 传 undefined 表示回到 agentless：字段被彻底删除', () => {
+    const store = new BindingStore()
+    const b = store.create({ ...input, server: { enabled: true, submode: 'full-proxy' } })
+    store.setServer(b.localPath, undefined)
+    expect(store.resolve(b.localPath)?.server).toBeUndefined()
+    const meta = JSON.parse(readFileSync(path.join(b.localPath, WORKSPACE_META_FILE), 'utf8'))
+    expect(meta).not.toHaveProperty('server')
+  })
+
+  it('重新添加同一目录时带 serverMode 会更新原登记（不新建占位目录）', () => {
+    const store = new BindingStore()
+    const first = store.create(input)
+    const again = store.create({ ...input, server: { enabled: true, submode: 'tool-offload' } })
+    expect(again.localPath).toBe(first.localPath)
+    expect(store.list()).toHaveLength(1)
+    expect(again.server?.submode).toBe('tool-offload')
+  })
+
+  it('损坏的 server 字段被丢弃，不影响绑定本身', () => {
+    const file = bindingsFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        bindings: [{ localPath: path.join(sandbox, 'remote', 'x'), hostId: 'h1', remotePath: '/x', title: 'x', createdAt: 'now', server: 'garbage' }]
+      }),
+      'utf8'
+    )
+    const store = new BindingStore()
+    const list = store.list()
+    expect(list).toHaveLength(1)
+    expect(list[0]?.server).toBeUndefined()
+  })
+
+  it('同主机多目录共享同一份 Server 端口：分组键是 user@host:port，不是目录', () => {
+    const store = new BindingStore()
+    const a = store.create({
+      hostId: 'h1',
+      endpoint: '10.7.30.150-root-32093',
+      remotePath: '/root/workspace/dexhand_rl',
+      title: 'dexhand_rl',
+      server: { enabled: true, submode: 'full-proxy', remotePort: 23456, localPort: 51234, token: 'tok' }
+    })
+    const b = store.create({
+      hostId: 'h1',
+      endpoint: '10.7.30.150-root-32093',
+      remotePath: '/root/workspace/other',
+      title: 'other',
+      server: { enabled: true, submode: 'full-proxy', remotePort: 23456, localPort: 51234, token: 'tok' }
+    })
+    expect(a.localPath).not.toBe(b.localPath)
+    const groups = groupServerBindings(
+      store.list(),
+      (id) => (id === 'h1' ? { hostname: '10.7.30.150', port: 32093, username: 'root' } : undefined),
+      hostKeyOf
+    )
+    expect([...groups.keys()]).toEqual(['root@10.7.30.150:32093'])
+    const shared = groups.get('root@10.7.30.150:32093') ?? []
+    expect(shared.map((x) => x.remotePath).sort()).toEqual(['/root/workspace/dexhand_rl', '/root/workspace/other'])
+    expect(new Set(shared.map((x) => x.server?.remotePort))).toEqual(new Set([23456]))
+    expect(new Set(shared.map((x) => x.server?.token))).toEqual(new Set(['tok']))
+  })
+
+  it('agentless 工作区不进入 Server 分组（老工作区完全不受影响）', () => {
+    const store = new BindingStore()
+    store.create(input)
+    store.create({ ...input, hostId: 'h2', endpoint: 'e2', remotePath: '/y', title: 'y' })
+    const groups = groupServerBindings(store.list(), () => ({ hostname: 'h', port: 22 }), hostKeyOf)
+    expect(groups.size).toBe(0)
   })
 })

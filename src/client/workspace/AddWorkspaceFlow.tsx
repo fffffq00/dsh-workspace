@@ -34,6 +34,7 @@ import {
 } from './FolderBrowser.js'
 import { isBrowseUnavailable, nativePicker } from './native-picker.js'
 import { isEmptyDirQuirk, isSystemDirName } from './browse-error.js'
+import type { SaveServerModeInput, WireConnectionMode } from '../../wire/remote-server.js'
 
 interface WorkspacesController {
   create(input: { path: string }): Promise<{ workspaceId: string; title: string }>
@@ -220,6 +221,14 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
    * （issue #17）上用户可能只知道 SSH 里的写法；两种写法都交给宿主归一化。
    */
   const [manualPath, setManualPath] = useState('')
+  /** 连接模式（远端 DSH Server 模式）；agentless 是默认，老行为完全不变。 */
+  const [mode, setMode] = useState<WireConnectionMode>('agentless')
+  const [syncPlugins, setSyncPlugins] = useState(true)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [proxy, setProxy] = useState('')
+  const [installCommand, setInstallCommand] = useState('')
+  const [sourceKind, setSourceKind] = useState<'tarball' | 'git' | 'npm'>('tarball')
+  const [sourceValue, setSourceValue] = useState('')
   const [title, setTitle] = useState('')
   const [titleTouched, setTitleTouched] = useState(false)
   const [hosts, setHosts] = useState<HostView[]>([])
@@ -492,6 +501,24 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
    * 创建：远程先让宿主建占位目录；然后自己 create + rename（按用户填的名称）；最后交给宿主。
    * 改名失败（名称已被别的工作区占用）不阻断创建：保留目录名作为标题并提示。
    */
+  /** 组装 serverMode 输入（只在非 agentless 时调用）。 */
+  const serverModeInput = (): SaveServerModeInput => ({
+    enabled: true,
+    submode: mode === 'tool-offload' ? 'tool-offload' : 'full-proxy',
+    autoSyncPlugins: syncPlugins,
+    ...(proxy.trim() === '' ? {} : { proxy: proxy.trim() }),
+    ...(installCommand.trim() === '' ? {} : { installCommand: installCommand.trim() }),
+    ...(sourceKind === 'tarball'
+      ? { workspaceSource: { kind: 'tarball' as const } }
+      : sourceValue.trim() === ''
+        ? {}
+        : {
+            workspaceSource:
+              sourceKind === 'git'
+                ? { kind: 'git' as const, url: sourceValue.trim() }
+                : { kind: 'npm' as const, spec: sourceValue.trim() }
+          })
+  })
   const submit = async (): Promise<void> => {
     const target = chosenPath()
     if (target === undefined || working) return
@@ -505,7 +532,15 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
     try {
       let localPath = target
       if (source.kind === 'remote') {
-        localPath = (await api.call('createRemoteWorkspace', { hostId: source.hostId, remotePath: target, title: wanted || lastSegment(target) || 'root' })).localPath
+        localPath = (
+          await api.call('createRemoteWorkspace', {
+            hostId: source.hostId,
+            remotePath: target,
+            title: wanted || lastSegment(target) || 'root',
+            // 只在选了 Server 模式时带上；agentless 完全不传，请求体与旧版本一致。
+            ...(mode === 'agentless' ? {} : { serverMode: serverModeInput() })
+          })
+        ).localPath
       }
       const controller = props.workspaces()
       if (controller !== undefined && wanted !== '') {
@@ -776,7 +811,86 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
             />
           </label>
         ) : null}
-        {execPrefix !== undefined && execPrefix !== '' ? <div className="dshws-pk-rail-note">{t('add.pathMapping', { prefix: execPrefix })}</div> : null}
+        {source.kind === 'remote' && !remoteLocked ? (
+          <div className="dshws-add-row dshws-add-mode">
+            <span>{t('rs.mode')}</span>
+            <select
+              className="dshws-input"
+              value={mode}
+              onChange={(e) => setMode(e.target.value as WireConnectionMode)}
+            >
+              <option value="agentless">{t('rs.mode.agentless')}</option>
+              <option value="full-proxy">{t('rs.mode.fullProxy')}</option>
+              <option value="tool-offload">{t('rs.mode.toolOffload')}</option>
+            </select>
+            <div className="dshws-pk-rail-note">
+              {mode === 'agentless'
+                ? t('rs.mode.hint.agentless')
+                : mode === 'full-proxy'
+                  ? t('rs.mode.hint.fullProxy')
+                  : t('rs.mode.hint.toolOffload')}
+            </div>
+            {mode !== 'agentless' ? (
+              <>
+                <label className="dshws-check">
+                  <input type="checkbox" checked={syncPlugins} onChange={(e) => setSyncPlugins(e.target.checked)} />
+                  {t('rs.syncPlugins')}
+                </label>
+                <div className="dshws-pk-rail-note">{t('rs.syncPlugins.hint')}</div>
+                <button type="button" className="dshws-link-btn" onClick={() => setAdvancedOpen((v) => !v)}>
+                  {t('rs.advanced')}
+                </button>
+                {advancedOpen ? (
+                  <div className="dshws-add-advanced">
+                    <label className="dshws-add-row">
+                      <span>{t('rs.proxy')}</span>
+                      <input
+                        className="dshws-input dshws-mono"
+                        value={proxy}
+                        maxLength={2000}
+                        spellCheck={false}
+                        placeholder="http://10.7.26.129:7890"
+                        onChange={(e) => setProxy(e.target.value)}
+                      />
+                    </label>
+                    <div className="dshws-pk-rail-note">{t('rs.proxy.hint')}</div>
+                    <label className="dshws-add-row">
+                      <span>{t('rs.installCommand')}</span>
+                      <input
+                        className="dshws-input dshws-mono"
+                        value={installCommand}
+                        maxLength={4000}
+                        spellCheck={false}
+                        placeholder={t('rs.installCommand.placeholder')}
+                        onChange={(e) => setInstallCommand(e.target.value)}
+                      />
+                    </label>
+                    <label className="dshws-add-row">
+                      <span>{t('rs.source')}</span>
+                      <select className="dshws-input" value={sourceKind} onChange={(e) => setSourceKind(e.target.value as 'tarball' | 'git' | 'npm')}>
+                        <option value="tarball">{t('rs.source.tarball')}</option>
+                        <option value="git">{t('rs.source.git')}</option>
+                        <option value="npm">{t('rs.source.npm')}</option>
+                      </select>
+                    </label>
+                    {sourceKind !== 'tarball' ? (
+                      <label className="dshws-add-row">
+                        <span>{t('rs.sourceValue')}</span>
+                        <input
+                          className="dshws-input dshws-mono"
+                          value={sourceValue}
+                          maxLength={2000}
+                          spellCheck={false}
+                          onChange={(e) => setSourceValue(e.target.value)}
+                        />
+                      </label>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        ) : null}        {execPrefix !== undefined && execPrefix !== '' ? <div className="dshws-pk-rail-note">{t('add.pathMapping', { prefix: execPrefix })}</div> : null}
         <div className="dshws-add-selected dshws-mono" title={chosenPath()}>
           {chosenPath() === undefined ? t('add.noneSelected') : `${selectedHost !== undefined ? `${selectedHost.label}:` : ''}${chosenPath() ?? ''}`}
         </div>

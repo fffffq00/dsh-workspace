@@ -13,6 +13,7 @@ import { SIDECHAT_CSS } from './sidechat/styles.js'
 import { TABS_CSS } from './tabs/styles.js'
 import { MEMORY_CSS } from './memory/styles.js'
 import { H5_CSS, LAN_CSS } from './lan/styles.js'
+import { REMOTE_SERVER_CSS } from './remote-server-styles.js'
 
 export const STYLE_ID = 'dsh-workspace-styles'
 
@@ -1373,7 +1374,7 @@ export function injectStyles(): () => void {
   if (existing !== null) existing.remove()
   const style = document.createElement('style')
   style.id = STYLE_ID
-  style.textContent = `${XTERM_CSS}\n${CSS}\n${TASKS_CSS}\n${SIDECHAT_CSS}\n${TABS_CSS}\n${MEMORY_CSS}\n${LAN_CSS}\n${H5_CSS}`
+  style.textContent = `${XTERM_CSS}\n${CSS}\n${TASKS_CSS}\n${SIDECHAT_CSS}\n${TABS_CSS}\n${MEMORY_CSS}\n${LAN_CSS}\n${REMOTE_SERVER_CSS}\n${H5_CSS}`
   document.head.appendChild(style)
   return () => {
     style.remove()

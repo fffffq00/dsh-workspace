@@ -37,6 +37,10 @@ import { foldAiChanges } from './agent/ai-changes.js'
 import { subagentLive, workflowRuns } from './tasks/service.js'
 import { createTeamTask, updateTeamTask } from './host-internal/teams.js'
 import { MemoryNotFoundError } from './memory/store.js'
+import type { RemoteServerHost, ServerStatus } from './remote-server/host.js'
+import type { RemoteServerStatusView, RemoteWorkspaceServerView } from './wire/remote-server.js'
+import type { RemoteBinding } from './workspace/bindings.js'
+import type { RemoteServerConfig } from './remote-server/config.js'
 
 /** 远程（RemoteFs）与本地（LocalFs）共同的文件操作面。 */
 type FileOps = Pick<
@@ -67,6 +71,39 @@ type Out<M extends keyof MethodIO> = Promise<MethodIO[M][1]>
 /** SFTP 协议状态码（ssh2 放在 error.code 上）。 */
 const SFTP_NO_SUCH_FILE = 2
 const SFTP_PERMISSION_DENIED = 3
+
+export type { ServerStatus }
+
+/** 服务未装配时的静态摘要（只读绑定字段，不触发任何网络动作）。 */
+function staticServerView(binding: RemoteBinding): RemoteWorkspaceServerView {
+  const server = binding.server
+  return {
+    enabled: server?.enabled ?? false,
+    submode: server?.submode ?? 'full-proxy',
+    ...(server?.remotePort === undefined ? {} : { remotePort: server.remotePort }),
+    ...(server?.localPort === undefined ? {} : { localPort: server.localPort }),
+    autoSyncPlugins: server?.autoSyncPlugins === true,
+    phase: 'idle'
+  }
+}
+
+/** 服务状态 → 浏览器视图（去掉服务端内部字段）。 */
+function toStatusView(svc: RemoteServerHost): (status: ServerStatus) => RemoteServerStatusView {
+  return (status) => ({
+    hostKey: status.hostKey,
+    hostId: status.hostId,
+    phase: status.phase,
+    submode: status.submode,
+    ...(status.remotePort === undefined ? {} : { remotePort: status.remotePort }),
+    ...(status.localPort === undefined ? {} : { localPort: status.localPort }),
+    ...(status.url === undefined ? {} : { url: status.url }),
+    ...(status.step === undefined ? {} : { step: status.step }),
+    reconnectCount: status.reconnectCount,
+    ...(status.lastError === undefined ? {} : { lastError: status.lastError }),
+    ...(status.logTail === undefined ? {} : { logTail: status.logTail }),
+    workspaces: svc.bindingsFor(status.hostKey).length
+  })
+}
 
 /**
  * 把内部异常映射为带稳定 code 的 RemoteError。
@@ -1048,8 +1085,92 @@ export class WorkspaceGateway extends RemoteService {
 
   remoteWorkspaces(_: In<'remoteWorkspaces'>): Out<'remoteWorkspaces'> {
     return this.guard(() => ({
-      workspaces: this.rt.bindings.list().map((b) => ({ localPath: b.localPath, hostId: b.hostId, remotePath: b.remotePath, title: b.title }))
+      workspaces: this.rt.bindings.list().map((b) => ({
+        localPath: b.localPath,
+        hostId: b.hostId,
+        remotePath: b.remotePath,
+        title: b.title,
+        // 服务未装配（测试 / 精简环境）时也给出静态摘要，界面照样能显示连接模式。
+        ...(this.workspaceServerView(b) === undefined ? {} : { server: this.workspaceServerView(b) })
+      }))
     }))
+  }
+
+  /**
+   * 远端 Server 模式：状态查询 / 运维动作 / 修改某个工作区的连接模式。
+   *
+   * 老工作区没有 server 字段 → 不出现在状态列表里（agentless 语义完全不变）。
+   * 状态查询本身绝不触发网络动作：只有 ensure / restart 才会懒加载隧道。
+   */
+  remoteServer(input: In<'remoteServer'>): Out<'remoteServer'> {
+    return this.guard(async () => {
+      const svc = this.rt.remoteServer
+      // configure 只改绑定，不依赖远端服务（服务未装配时也要能切换模式）。
+      if (input.op === 'configure') {
+        const binding = this.rt.bindings.list().find((b) => b.localPath === input.localPath)
+        if (binding === undefined) throw new Error(`远程工作区不存在：${input.localPath}`)
+        if (input.serverMode === null || input.serverMode.enabled === false) {
+          this.rt.bindings.setServer(binding.localPath, undefined)
+        } else {
+          const existing = binding.server
+          this.rt.bindings.setServer(binding.localPath, {
+            enabled: true,
+            submode: input.serverMode.submode,
+            autoSyncPlugins: input.serverMode.autoSyncPlugins ?? existing?.autoSyncPlugins ?? true,
+            // 保留已记住的端口 / token：同主机多工作区共享同一份，重新配置模式不该丢掉它。
+            ...(existing?.remotePort === undefined ? {} : { remotePort: existing.remotePort }),
+            ...(existing?.localPort === undefined ? {} : { localPort: existing.localPort }),
+            ...(existing?.token === undefined ? {} : { token: existing.token }),
+            ...(existing?.offloadToken === undefined ? {} : { offloadToken: existing.offloadToken }),
+            ...(input.serverMode.proxy === undefined
+              ? existing?.proxy === undefined
+                ? {}
+                : { proxy: existing.proxy }
+              : { proxy: input.serverMode.proxy }),
+            ...(input.serverMode.installCommand === undefined
+              ? existing?.installCommand === undefined
+                ? {}
+                : { installCommand: existing.installCommand }
+              : { installCommand: input.serverMode.installCommand }),
+            ...(input.serverMode.workspaceSource === undefined
+              ? existing?.workspaceSource === undefined
+                ? {}
+                : { workspaceSource: existing.workspaceSource }
+              : { workspaceSource: input.serverMode.workspaceSource })
+          })
+        }
+        svc?.refreshBindings()
+        const updated = this.rt.bindings.list().find((b) => b.localPath === input.localPath)
+        const view = updated === undefined ? undefined : this.workspaceServerView(updated)
+        return {
+          statuses: svc === undefined ? [] : svc.statuses().map(toStatusView(svc)),
+          ...(updated === undefined || view === undefined
+            ? {}
+            : {
+                workspace: {
+                  localPath: updated.localPath,
+                  hostId: updated.hostId,
+                  remotePath: updated.remotePath,
+                  title: updated.title,
+                  server: view
+                }
+              })
+        }
+      }
+      if (svc === undefined) return { statuses: [] }
+      if (input.op === 'status') {
+        return { statuses: svc.statuses().map(toStatusView(svc)) }
+      }
+      const result = await svc.action(input.hostKey, input.action)
+      return {
+        statuses: svc.statuses().map(toStatusView(svc)),
+        result: {
+          status: toStatusView(svc)(result.status),
+          ...(result.log === undefined ? {} : { log: result.log }),
+          ...(result.step === undefined ? {} : { step: result.step })
+        }
+      }
+    })
   }
 
   /**
@@ -1111,12 +1232,31 @@ export class WorkspaceGateway extends RemoteService {
         probeExecDir: (p) => paths.probeDir(hostId, p)
       })
       const remotePath = roots.sftpPath
+      // 连接模式是「主机级」的：同一台主机已经跑着远端 Server 时，新工作区自动沿用同一套配置
+      // （同一进程可服务多个目录），避免同一主机被重复引导出第二个实例。
+      const inherited = input.serverMode === undefined ? this.inheritedServerMode(hostId) : undefined
+      const serverConfig =
+        input.serverMode === undefined
+          ? inherited
+          : input.serverMode.enabled === false
+            ? undefined
+            : {
+                enabled: true,
+                submode: input.serverMode.submode,
+                autoSyncPlugins: input.serverMode.autoSyncPlugins ?? true,
+                ...(input.serverMode.proxy === undefined ? {} : { proxy: input.serverMode.proxy }),
+                ...(input.serverMode.installCommand === undefined ? {} : { installCommand: input.serverMode.installCommand }),
+                ...(input.serverMode.workspaceSource === undefined ? {} : { workspaceSource: input.serverMode.workspaceSource }),
+                // 同主机已有工作区启用 Server 模式时，直接复用它的端口与 token（单主机单进程）。
+                ...this.sharedServerPorts(hostId)
+              }
       const binding = this.rt.bindings.create({
         hostId,
         endpoint: [host.hostname, host.username, String(host.port)].filter(Boolean).join('-'),
         remotePath,
         execPath: roots.execPath,
-        title: input.title.trim()
+        title: input.title.trim(),
+        ...(serverConfig === undefined ? {} : { server: serverConfig })
       })
       const mapped = roots.execPath === remotePath ? '' : `，SSH 路径 ${roots.execPath}`
       this.rt.log.info(hostId, 'workspace', `已创建远程工作区「${binding.title}」→ ${remotePath}${mapped}（本地占位 ${binding.localPath}）`)
@@ -1141,6 +1281,46 @@ export class WorkspaceGateway extends RemoteService {
       throw new RemoteError(ERROR_CODES.ssh2Unavailable, 'ssh2 不可用，请查看连接日志中的修复指引。', {})
     }
     return hostId
+  }
+
+  /** 工作区视图里的 Server 摘要：服务可用时带实时阶段，否则退回绑定的静态字段。 */
+  private workspaceServerView(binding: RemoteBinding): RemoteWorkspaceServerView | undefined {
+    return this.rt.remoteServer?.viewOf(binding) ?? (binding.server === undefined ? undefined : staticServerView(binding))
+  }
+
+  /**
+   * 新工作区没显式指定连接模式时，沿用同主机已有 Server 模式工作区的配置。
+   * 远端 `dsh web` 一个进程可以同时托管多个目录，因此第二个目录不该再引导一次。
+   */
+  private inheritedServerMode(hostId: string): RemoteServerConfig | undefined {
+    const existing = this.rt.bindings.list().find((b) => b.hostId === hostId && b.server !== undefined && b.server.enabled)
+    if (existing?.server === undefined) return undefined
+    const server = existing.server
+    return {
+      enabled: true,
+      submode: server.submode,
+      autoSyncPlugins: server.autoSyncPlugins,
+      ...(server.proxy === undefined ? {} : { proxy: server.proxy }),
+      ...(server.installCommand === undefined ? {} : { installCommand: server.installCommand }),
+      ...(server.workspaceSource === undefined ? {} : { workspaceSource: server.workspaceSource }),
+      ...this.sharedServerPorts(hostId)
+    }
+  }
+
+  /**
+   * 同主机已有启用 Server 模式的工作区时，复用它的端口与 token。
+   * 这是「单主机多工作区共享一个远端进程」的落点：新工作区不重新引导，直接接上。
+   */
+  private sharedServerPorts(hostId: string): { remotePort?: number; localPort?: number; token?: string; offloadToken?: string } {
+    const existing = this.rt.bindings.list().find((b) => b.hostId === hostId && b.server !== undefined && b.server.enabled)
+    const server = existing?.server
+    if (server === undefined) return {}
+    return {
+      ...(server.remotePort === undefined ? {} : { remotePort: server.remotePort }),
+      ...(server.localPort === undefined ? {} : { localPort: server.localPort }),
+      ...(server.token === undefined ? {} : { token: server.token }),
+      ...(server.offloadToken === undefined ? {} : { offloadToken: server.offloadToken })
+    }
   }
 
   // ---------------------------------------------------------------- 自更新

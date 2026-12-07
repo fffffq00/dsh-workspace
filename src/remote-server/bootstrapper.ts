@@ -1,0 +1,520 @@
+/*
+ * @Description: 远端 DSH Server 的幂等引导器（安装 / 锁 / 拉起 / 复用）
+ * @Author: YangHeng
+ * @FilePath: /dsh-workspace/src/remote-server/bootstrapper.ts
+ *
+ * 目标：同一台主机上，无论多少工作区、并发多少次「进入」，都只有一个 `dsh web` 在跑。
+ *
+ * 流程（每一步都可重复执行，失败不留下半成品）：
+ *   1. 探测 node 版本（不满足 engines 直接报错，而不是让 dsh 起不来给一堆栈）
+ *   2. 探测 dsh；缺失则按配置安装（可内联代理）
+ *   3. 可选：同步本地 web profile 的插件清单到远端（过滤 Windows 路径字段）
+ *   4. 取原子锁（flock，缺失时降级 mkdir）
+ *   5. 读状态文件 → 进程存活（非僵尸）且端口可连 → 直接复用
+ *   6. 否则清理残留、分配端口、setsid+nohup 拉起、轮询日志解析端口与 token
+ *   7. 原子写状态文件、释放锁
+ *
+ * 所有远端命令都经过 RemoteShell（单测注入内存实现），不做任何本地文件系统假设。
+ */
+import {
+  DEFAULT_SHELL_TIMEOUT_MS,
+  INSTALL_TIMEOUT_MS,
+  ok,
+  portProbeCommand,
+  readFileCommand,
+  removeFileCommand,
+  shQuote,
+  withPath,
+  withProxy,
+  writeFileCommand,
+  type RemoteShell,
+  type ShellResult
+} from './shell.js'
+import {
+  REMOTE_LOCK_DIR,
+  REMOTE_LOCK_FILE,
+  REMOTE_LOG_FILE,
+  REMOTE_STATE_FILE,
+  isLiveDshProcess,
+  parseLaunchInfo,
+  parseNodeVersion,
+  parseProcessProbe,
+  parseState,
+  probeProcessCommand,
+  satisfiesMinNode,
+  serializeState,
+  tailLines,
+  type RemoteServerState
+} from './state.js'
+import type { RemoteServerConfig } from './config.js'
+
+/** 引导结果：可直接交给隧道管理器。 */
+export interface BootstrapResult {
+  remotePort: number
+  token: string
+  /** tool-offload 端点令牌；full-proxy 模式下也可能有（远端顺手生成）。 */
+  offloadToken?: string
+  pid: number
+  /** true = 复用了已在跑的进程；false = 本次拉起。 */
+  reused: boolean
+  /** 本次执行的关键步骤（前端「查看日志」之外的过程反馈）。 */
+  steps: string[]
+}
+
+/** 引导失败：带可读原因与远端日志尾部。 */
+export class BootstrapError extends Error {
+  constructor(
+    message: string,
+    readonly detail: string | undefined,
+    readonly steps: readonly string[]
+  ) {
+    super(message)
+    this.name = 'BootstrapError'
+  }
+}
+
+export interface BootstrapOptions {
+  /** 规范化主机键，写进状态文件防串机。 */
+  hostKey: string
+  config: RemoteServerConfig
+  shell: RemoteShell
+  /** 进程内通知（前端「初始化远端中...」的进度）。 */
+  onProgress?: (step: string) => void
+  /** 轮询日志等待启动的最长时间。 */
+  launchTimeoutMs?: number
+  /** 轮询间隔。 */
+  pollIntervalMs?: number
+  /** 本地 web profile 的插件清单来源（undefined = 不同步）。 */
+  pluginSync?: PluginSyncSource
+  /**
+   * 在远端安装 dsh-workspace 本身（远端要跑本插件才能提供 offload 端点与 web UI）。
+   * 由宿主提供：它持有 SFTP 通道与本地打包能力；单测不传则跳过。
+   */
+  installWorkspace?: (step: (text: string) => void) => Promise<void>
+  /** 生成 offload token（默认随机）。 */
+  randomToken?: () => string
+  /** 时钟（测试用）。 */
+  now?: () => number
+  /** 睡眠（测试用，避免真实等待）。 */
+  sleep?: (ms: number) => Promise<void>
+}
+
+/** 插件同步来源：由宿主侧（node:fs）实现，引导器只消费结果。 */
+export interface PluginSyncSource {
+  /** 要装到远端的包名（已排除 dsh-workspace 自身与内置 bundle）。 */
+  packages(): Promise<string[]>
+  /** 要同步到远端的配置文件（已过滤 Windows 路径）。 */
+  files(): Promise<Array<{ path: string; content: string }>>
+}
+
+const DEFAULT_LAUNCH_TIMEOUT_MS = 30_000
+const DEFAULT_POLL_INTERVAL_MS = 250
+/** 端口分配范围：避开系统端口与常见服务端口。 */
+const PORT_MIN = 18_000
+const PORT_MAX = 39_999
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function randomHex(): string {
+  const bytes = new Uint8Array(16)
+  // node:crypto 的 randomBytes 在测试环境也可用；这里用 WebCrypto 的兼容写法避免额外依赖。
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256)
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * 远端引导器。无状态：每次调用都从远端现状重新判断，所以并发安全依赖那把锁。
+ */
+export class RemoteServerBootstrapper {
+  constructor(private readonly options: BootstrapOptions) {}
+
+  private progress(step: string): void {
+    this.options.onProgress?.(step)
+  }
+
+  /** 幂等引导：复用或拉起，返回端口与 token。 */
+  async ensure(steps: string[] = []): Promise<BootstrapResult> {
+    const { shell, config } = this.options
+    const step = (text: string): void => {
+      steps.push(text)
+      this.progress(text)
+    }
+
+    await this.ensureNode(step)
+    await this.ensureDsh(step)
+    // 远端要提供 offload 端点与 Web UI，必须先装上本插件本身；失败不阻断 server 启动
+    // （full-proxy 只用远端原生 dsh，缺本插件只影响 tool-offload 的端点）。
+    if (this.options.installWorkspace !== undefined) {
+      try {
+        await this.options.installWorkspace(step)
+      } catch (error) {
+        step(`远端安装 dsh-workspace 失败（tool-offload 端点将不可用）：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    if (config.autoSyncPlugins === true && this.options.pluginSync !== undefined) {
+      await this.syncPlugins(step)
+    }
+    return await this.withLock(async () => await this.reuseOrLaunch(step, steps))
+  }
+
+  // ---------------------------------------------------------------- node / dsh
+
+  private async ensureNode(step: (text: string) => void): Promise<void> {
+    const result = await this.options.shell.run(withPath('node -v 2>/dev/null'), { timeoutMs: 15_000 })
+    const version = parseNodeVersion(result.stdout)
+    if (!ok(result) || version === undefined) {
+      throw new BootstrapError(
+        '远端没有可用的 node（非交互 SSH 的 PATH 里找不到）。请先在远端安装 Node.js >= 24.9.0，或在主机配置里补全 PATH。',
+        result.stderr.trim() || undefined,
+        []
+      )
+    }
+    const text = version.join('.')
+    if (!satisfiesMinNode(version)) {
+      throw new BootstrapError(
+        `远端 Node.js 版本过低：${text}，dsh 要求 >= 24.9.0。请升级远端 Node 后重试。`,
+        undefined,
+        []
+      )
+    }
+    step(`远端 Node.js ${text}`)
+  }
+
+  private dshBin(): string {
+    return this.options.config.dshBin ?? 'dsh'
+  }
+
+  private async dshVersion(): Promise<string | undefined> {
+    const result = await this.options.shell.run(withPath(`${shQuote(this.dshBin())} --version 2>/dev/null`), {
+      timeoutMs: 20_000
+    })
+    if (!ok(result)) return undefined
+    const text = result.stdout.trim().split('\n')[0]?.trim()
+    return text === undefined || text === '' ? undefined : text
+  }
+
+  private async ensureDsh(step: (text: string) => void): Promise<void> {
+    const existing = await this.dshVersion()
+    if (existing !== undefined) {
+      step(`远端 dsh 已安装（${existing}）`)
+      return
+    }
+    const command = this.options.config.installCommand ?? 'npm install -g @deepseek-ai/dsh'
+    step(`远端未找到 dsh，开始安装：${command}`)
+    const result = await this.options.shell.run(withPath(withProxy(command, this.options.config.proxy)), {
+      timeoutMs: INSTALL_TIMEOUT_MS,
+      maxBytes: 512 * 1024
+    })
+    if (!ok(result)) {
+      throw new BootstrapError(
+        '远端安装 dsh 失败。若这台机器没有外网，请在主机配置里填写 HTTP 代理，或改为离线安装后再试。',
+        tailLines(`${result.stdout}\n${result.stderr}`, 30),
+        []
+      )
+    }
+    const version = await this.dshVersion()
+    if (version === undefined) {
+      throw new BootstrapError(
+        'dsh 安装命令返回成功，但仍无法执行 dsh --version（可能是 PATH 未生效或全局 bin 目录不在 PATH）。',
+        tailLines(`${result.stdout}\n${result.stderr}`, 30),
+        []
+      )
+    }
+    step(`dsh 安装完成（${version}）`)
+  }
+
+  // ---------------------------------------------------------------- 插件同步
+
+  private async syncPlugins(step: (text: string) => void): Promise<void> {
+    const source = this.options.pluginSync
+    if (source === undefined) return
+    let packages: string[]
+    try {
+      packages = await source.packages()
+    } catch (error) {
+      step(`读取本地插件清单失败，跳过同步：${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    if (packages.length > 0) {
+      // 一次性安装，避免每条命令都起一个 pnpm；失败不阻断（缺插件只影响对应功能）。
+      const list = packages.map(shQuote).join(' ')
+      step(`同步 ${packages.length} 个插件到远端：${packages.join(', ')}`)
+      const result = await this.options.shell.run(
+        withPath(withProxy(`${shQuote(this.dshBin())} plugin --profile web add ${list}`, this.options.config.proxy)),
+        { timeoutMs: INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
+      )
+      if (!ok(result)) {
+        step(`插件同步未全部成功（可稍后手动重试）：${tailLines(result.stderr || result.stdout, 5)}`)
+      } else {
+        step('插件同步完成')
+      }
+    }
+    try {
+      for (const file of await source.files()) {
+        const written = await this.options.shell.run(writeFileCommand(file.path, file.content), { timeoutMs: 20_000 })
+        if (!ok(written)) step(`同步配置 ${file.path} 失败（已跳过）`)
+      }
+    } catch (error) {
+      step(`同步配置失败（已跳过）：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  // ---------------------------------------------------------------- 锁
+
+  /**
+   * 取锁并执行 fn。
+   *
+   * flock 优先（Linux 标准做法，进程崩溃时内核自动释放）；精简容器没有 flock 时
+   * 退化成 mkdir 原子目录锁 —— mkdir 在同一文件系统上是原子的，但需要超时兜底，
+   * 否则上一次崩溃留下的空目录会永久卡住后续引导。
+   */
+  private async withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const shell = this.options.shell
+    const hasFlock = await shell.run(withPath('command -v flock >/dev/null 2>&1 && echo YES || echo NO'), {
+      timeoutMs: 10_000
+    })
+    const useFlock = ok(hasFlock) && hasFlock.stdout.includes('YES')
+    if (useFlock) {
+      // 用一个持锁的子 shell 包住整段引导脚本不现实（引导要多轮交互），
+      // 所以这里只用 flock 做「短暂占用」的互斥：获取失败说明别的引导正在进行。
+      const lock = await shell.run(withPath(`flock -n ${REMOTE_LOCK_FILE} -c 'echo LOCKED'`), { timeoutMs: 10_000 })
+      if (!ok(lock) || !lock.stdout.includes('LOCKED')) {
+        // 已有一轮引导在跑：等它把状态文件写出来，然后直接复用。
+        this.progress('另一轮远端引导正在进行，等待其完成…')
+        const waited = await this.waitForState()
+        if (waited !== undefined) return (await this.adopt(waited, true)) as T
+        throw new BootstrapError('另一轮远端引导正在进行且未在预期时间内完成，请稍后重试。', undefined, [])
+      }
+      try {
+        return await fn()
+      } finally {
+        await shell.run(withPath(`flock -u ${REMOTE_LOCK_FILE} 2>/dev/null || true`), { timeoutMs: 5_000 })
+      }
+    }
+    // mkdir 降级：原子创建，失败即认为别人持锁。
+    const taken = await shell.run(
+      withPath(
+        `mkdir ${REMOTE_LOCK_DIR} 2>/dev/null && { echo $PPID > ${REMOTE_LOCK_DIR}/pid; echo LOCKED; } || echo BUSY`
+      ),
+      { timeoutMs: 10_000 }
+    )
+    if (!ok(taken) || !taken.stdout.includes('LOCKED')) {
+      this.progress('另一轮远端引导正在进行，等待其完成…')
+      const waited = await this.waitForState()
+      if (waited !== undefined) return (await this.adopt(waited, true)) as T
+      throw new BootstrapError('另一轮远端引导正在进行且未在预期时间内完成，请稍后重试。', undefined, [])
+    }
+    try {
+      return await fn()
+    } finally {
+      await shell.run(withPath(`rm -rf ${REMOTE_LOCK_DIR} 2>/dev/null || true`), { timeoutMs: 5_000 })
+    }
+  }
+
+  // ---------------------------------------------------------------- 复用 / 拉起
+
+  private async readState(): Promise<RemoteServerState | undefined> {
+    const result = await this.options.shell.run(readFileCommand(REMOTE_STATE_FILE), { timeoutMs: 15_000 })
+    if (!ok(result)) return undefined
+    return parseState(result.stdout)
+  }
+
+  /** 轮询等待别的引导者写出可用状态。 */
+  private async waitForState(): Promise<RemoteServerState | undefined> {
+    const sleep = this.options.sleep ?? defaultSleep
+    const timeout = this.options.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS
+    const interval = this.options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
+    const deadline = Date.now() + timeout
+    while (Date.now() < deadline) {
+      await sleep(interval)
+      const state = await this.readState()
+      if (state !== undefined && (await this.healthy(state))) return state
+    }
+    return undefined
+  }
+
+  /** 端口探活（在远端本机 loopback 上）。 */
+  private async healthy(state: RemoteServerState): Promise<boolean> {
+    const probe = await this.options.shell.run(portProbeCommand('127.0.0.1', state.port), { timeoutMs: 10_000 })
+    return ok(probe) && probe.stdout.includes('OPEN')
+  }
+
+  /** 进程是否还活着且是 dsh。 */
+  private async processAlive(pid: number): Promise<boolean> {
+    const result = await this.options.shell.run(withPath(probeProcessCommand(pid)), { timeoutMs: 10_000 })
+    if (!ok(result)) return false
+    return isLiveDshProcess(parseProcessProbe(result.stdout))
+  }
+
+  private async adopt(state: RemoteServerState, reused: boolean): Promise<BootstrapResult> {
+    return {
+      remotePort: state.port,
+      token: state.token,
+      ...(state.offloadToken === undefined ? {} : { offloadToken: state.offloadToken }),
+      pid: state.pid,
+      reused,
+      steps: []
+    }
+  }
+
+  private async reuseOrLaunch(step: (text: string) => void, steps: string[]): Promise<BootstrapResult> {
+    const existing = await this.readState()
+    if (existing !== undefined && existing.hostKey !== '' && existing.hostKey !== this.options.hostKey) {
+      step(`状态文件属于另一台主机（${existing.hostKey}），忽略并重新引导`)
+    } else if (existing !== undefined) {
+      const alive = await this.processAlive(existing.pid)
+      const healthy = alive && (await this.healthy(existing))
+      if (alive && healthy) {
+        step(`复用远端 dsh（pid ${existing.pid}，端口 ${existing.port}）`)
+        return { ...(await this.adopt(existing, true)), steps }
+      }
+      step(`残留状态不可用（pid ${existing.pid} 存活=${alive}，端口 ${existing.port} 可连=${healthy}），重新拉起`)
+    }
+
+    await this.options.shell.run(removeFileCommand(REMOTE_STATE_FILE), { timeoutMs: 10_000 })
+    const port = await this.pickPort()
+    const offloadToken = this.options.randomToken?.() ?? randomHex()
+    step(`远端分配端口 ${port}`)
+    await this.launch(step, port, offloadToken)
+    const state = await this.awaitLaunch(step)
+    const written = serializeState({
+      pid: state.pid,
+      port: state.port,
+      token: state.token,
+      startedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(),
+      hostKey: this.options.hostKey,
+      offloadToken,
+      ...(state.version === undefined ? {} : { version: state.version })
+    })
+    const write = await this.options.shell.run(writeFileCommand(REMOTE_STATE_FILE, written), { timeoutMs: 20_000 })
+    if (!ok(write)) throw new BootstrapError('远端 dsh 已启动，但写入状态文件失败（下次会重新引导）。', tailLines(write.stderr, 10), steps)
+    step(`远端 dsh 已启动（pid ${state.pid}，端口 ${state.port}）`)
+    return { remotePort: state.port, token: state.token, offloadToken, pid: state.pid, reused: false, steps }
+  }
+
+  /** 在 [PORT_MIN, PORT_MAX] 里找一个远端未被占用的端口。 */
+  private async pickPort(): Promise<number> {
+    const span = PORT_MAX - PORT_MIN + 1
+    const start = Math.floor(Math.random() * span)
+    for (let i = 0; i < 40; i += 1) {
+      const candidate = PORT_MIN + ((start + i * 97) % span)
+      const probe = await this.options.shell.run(portProbeCommand('127.0.0.1', candidate, 2), { timeoutMs: 8_000 })
+      if (ok(probe) && probe.stdout.includes('CLOSED')) return candidate
+    }
+    // 极端情况：全被占（几乎不可能）。让远端 OS 自己挑，再从日志里读实际端口。
+    return 0
+  }
+
+  /** 拉起守护进程：脱离终端、日志落盘、stdin 关闭（三者缺一都会让 SSH 通道挂住）。 */
+  private async launch(step: (text: string) => void, port: number, offloadToken: string): Promise<void> {
+    const bin = shQuote(this.dshBin())
+    const portArg = port === 0 ? '' : ` --port ${port}`
+    // 守护进程绝不能带 HTTP_PROXY：它要回环请求自己（插件端点、健康检查），
+    // 走代理会绕出去甚至被拒绝。显式 NO_PROXY 兜住继承来的环境变量。
+    const script =
+      `export NO_PROXY="127.0.0.1,localhost,::1"; export no_proxy="$NO_PROXY"; ` +
+      `unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; ` +
+      `export DSHWS_OFFLOAD_TOKEN=${shQuote(offloadToken)}; ` +
+      `mkdir -p "$HOME/.dsh"; ` +
+      `: > ${REMOTE_LOG_FILE}; ` +
+      // setsid 让进程脱离 SSH 的会话与进程组（SSH 断开时不会被 SIGHUP 带走）；
+      // 极简容器里可能没有 setsid，此时退回 nohup（仍脱离终端，只是留在同一进程组）。
+      `if command -v setsid >/dev/null 2>&1; then ` +
+      `setsid nohup ${bin} web --no-open --host 127.0.0.1${portArg} >> ${REMOTE_LOG_FILE} 2>&1 < /dev/null & ` +
+      `else nohup ${bin} web --no-open --host 127.0.0.1${portArg} >> ${REMOTE_LOG_FILE} 2>&1 < /dev/null & fi; ` +
+      `echo $!`
+    step('正在拉起远端 dsh web（setsid + nohup）…')
+    const result = await this.options.shell.run(withPath(script), { timeoutMs: 60_000 })
+    if (!ok(result)) {
+      throw new BootstrapError('拉起远端 dsh web 失败。', tailLines(`${result.stdout}\n${result.stderr}`, 30), [])
+    }
+  }
+
+  /**
+   * 轮询日志，直到出现 `dsh web: <url>`。
+   * 同时监控：日志里已经出现致命错误就提前失败，把最后 30 行抛给前端。
+   */
+  private async awaitLaunch(step: (text: string) => void): Promise<RemoteServerState> {
+    const sleep = this.options.sleep ?? defaultSleep
+    const timeout = this.options.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS
+    const interval = this.options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
+    const deadline = Date.now() + timeout
+    let lastLog = ''
+    // do-while：即使超时预算很小也至少读一次日志，否则失败信息永远是「日志为空」。
+    do {
+      const read = await this.options.shell.run(readFileCommand(REMOTE_LOG_FILE), { timeoutMs: 15_000, maxBytes: 128 * 1024 })
+      lastLog = ok(read) ? read.stdout : lastLog
+      const info = parseLaunchInfo(lastLog)
+      if (info !== undefined && info.token !== undefined) {
+        const pid = await this.launchPid()
+        return {
+          pid: pid ?? 0,
+          port: info.port,
+          token: info.token,
+          startedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(),
+          hostKey: this.options.hostKey
+        }
+      }
+      if (Date.now() >= deadline) break
+      await sleep(interval)
+    } while (Date.now() < deadline)
+    step('远端 dsh 启动超时')
+    throw new BootstrapError(
+      `远端 dsh web 在 ${Math.round(timeout / 1000)} 秒内没有就绪。`,
+      tailLines(lastLog, 30) || '（远端日志为空）',
+      []
+    )
+  }
+
+  /** 从日志里的 pid 行（launch 时 echo $!）或 ps 里找 dsh web 的 pid。 */
+  private async launchPid(): Promise<number | undefined> {
+    const result = await this.options.shell.run(
+      withPath(`pgrep -f -- 'dsh web --no-open' 2>/dev/null | head -1`),
+      { timeoutMs: 10_000 }
+    )
+    if (!ok(result)) return undefined
+    const pid = Number(result.stdout.trim().split('\n')[0])
+    return Number.isInteger(pid) && pid > 0 ? pid : undefined
+  }
+
+  // ---------------------------------------------------------------- 运维动作
+
+  /** 重启远端 server（先杀进程组，再引导）。 */
+  async restart(): Promise<BootstrapResult> {
+    await this.stop()
+    return await this.ensure()
+  }
+
+  /** 停掉远端 server（进程组一起杀，避免 nohup 子进程残留）。 */
+  async stop(): Promise<void> {
+    const state = await this.readState()
+    if (state !== undefined) {
+      // setsid 之后 PGID == PID，负号杀整组。
+      await this.options.shell.run(withPath(`kill -TERM -- -${state.pid} 2>/dev/null || kill -TERM ${state.pid} 2>/dev/null || true`), {
+        timeoutMs: 10_000
+      })
+      await this.options.shell.run(withPath(`sleep 1; kill -KILL -- -${state.pid} 2>/dev/null || true`), { timeoutMs: 10_000 })
+    }
+    await this.options.shell.run(removeFileCommand(REMOTE_STATE_FILE), { timeoutMs: 10_000 })
+  }
+
+  /** 读远端日志尾部（「查看远端日志」）。 */
+  async logs(lines = 200): Promise<string> {
+    const result = await this.options.shell.run(
+      withPath(`tail -n ${Math.max(1, Math.min(2000, lines))} ${REMOTE_LOG_FILE} 2>/dev/null`),
+      { timeoutMs: 15_000, maxBytes: 512 * 1024 }
+    )
+    return ok(result) ? result.stdout : tailLines(`${result.stderr}`, 30)
+  }
+}
+
+/** 供测试直接调用的命令构造器。 */
+export const __internals = {
+  DEFAULT_SHELL_TIMEOUT_MS,
+  PORT_MIN,
+  PORT_MAX
+}
+
+export type { ShellResult }

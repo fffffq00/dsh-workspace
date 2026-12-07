@@ -567,6 +567,38 @@ describe('添加工作区（createRemoteWorkspace / setTakeover）', () => {
     await expectCode(gw.previewUrl({ hostId: saved.id, path: '/srv/application/x' }), ERROR_CODES.failed)
   })
 
+  it('远端 Server 模式：createRemoteWorkspace 带 serverMode 会写入绑定；同主机新工作区继承端口；configure 可切回 agentless', async () => {
+    const saved = await gw.saveHost(host({ auth: { kind: 'agent' }, port: 32093, hostname: '10.7.30.150' }))
+    rt.files.statPath = async () => ({ type: 'dir', size: 0, mtimeMs: 0 })
+    rt.pool.acquire = async () => {
+      throw new Error('offline')
+    }
+    const first = await gw.createRemoteWorkspace({
+      hostId: saved.id,
+      remotePath: '/root/workspace/dexhand_rl',
+      title: 'dexhand_rl',
+      serverMode: { enabled: true, submode: 'tool-offload', autoSyncPlugins: true }
+    })
+    const view = (await gw.remoteWorkspaces({})).workspaces.find((w) => w.localPath === first.localPath)
+    expect(view?.server).toMatchObject({ enabled: true, submode: 'tool-offload', autoSyncPlugins: true, phase: 'idle' })
+
+    // 同主机第二个目录：继承第一个工作区记住的端口与 token（单主机单进程）。
+    const binding = rt.bindings.list().find((b) => b.localPath === first.localPath)
+    rt.bindings.setServer(first.localPath, { ...(binding?.server ?? { enabled: true, submode: 'tool-offload' }), remotePort: 23456, localPort: 51234, token: 'tok' })
+    const second = await gw.createRemoteWorkspace({ hostId: saved.id, remotePath: '/root/workspace/other', title: 'other' })
+    const other = rt.bindings.list().find((b) => b.localPath === second.localPath)
+    expect(other?.server).toMatchObject({ remotePort: 23456, localPort: 51234, token: 'tok' })
+
+    // 改回 agentless：字段被删除，工作区回到旧语义。
+    const configured = await gw.remoteServer({ op: 'configure', localPath: first.localPath, serverMode: null })
+    expect(configured.workspace?.server).toBeUndefined()
+    expect(rt.bindings.list().find((b) => b.localPath === first.localPath)?.server).toBeUndefined()
+  })
+
+  it('远端 Server 模式：未装配服务时 status 返回空表（老环境不报错）', async () => {
+    const result = await gw.remoteServer({ op: 'status' })
+    expect(result.statuses).toEqual([])
+  })
   it('presentedFile：交付卡片里的远程文件 → 远程路径；本机文件 / 非远程会话 / 无效事件 → null', async () => {
     const saved = await gw.saveHost(host({ auth: { kind: 'agent' } }))
     rt.files.statPath = async () => ({ type: 'dir', size: 0, mtimeMs: 0 })

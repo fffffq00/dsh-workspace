@@ -36,6 +36,11 @@ import { LanStore } from './lan/store.js'
 import { createWhoamiHandler } from './lan/local-route.js'
 import { LAN_WHOAMI_PATH } from './wire/lan.js'
 import { InstructionsMirror, mountInstructionsMirror } from './workspace/instructions-mirror.js'
+import { RemoteServerHost } from './remote-server/host.js'
+import { REMOTE_PROXY_PREFIX, createRemoteProxyHandler, createRemoteUpgradeHandler } from './remote-server/proxy.js'
+import { OFFLOAD_ROUTE_PREFIX, createOffloadHandler, type ToolsFace } from './remote-server/offload-route.js'
+import { createHttpTransport, registerOffloadTools } from './remote-server/offload.js'
+import type { RemoteBinding } from './workspace/bindings.js'
 
 export const name = 'dsh-workspace'
 
@@ -68,7 +73,15 @@ export const Config = z.object({
   /** 无人查看的终端多久后自动回收（分钟）；0 = 永不回收。标记「后台保留」的终端不受影响。 */
   terminalDetachedTtlMinutes: z.natural().max(7 * 24 * 60).default(30),
   /** 单次上传文件大小上限（MB）。 */
-  maxUploadMegabytes: z.natural().min(1).max(64 * 1024).default(2048)
+  maxUploadMegabytes: z.natural().min(1).max(64 * 1024).default(2048),
+  /**
+   * 远端 DSH Server 模式的默认 HTTP 代理（如 http://10.7.26.129:7890）。
+   * 只内联到「远端安装 dsh / 插件」的那一条命令，绝不写远端 dotfile，也不给守护进程带代理。
+   * 工作区里填了就以工作区为准。
+   */
+  remoteServerProxy: z.string().max(2000).default(''),
+  /** 远端 Server 模式：引导日志轮询上限（秒）。慢机器（首次 npm 安装）可调大。 */
+  remoteServerLaunchTimeoutSeconds: z.natural().min(10).max(600).default(60)
 })
 
 export type PluginConfig = ReturnType<typeof Config>
@@ -172,6 +185,21 @@ export function apply(ctx: Context, config: PluginConfig): void {
   const typert = (ctx as unknown as { typert: TypertHost }).typert
   ctx.effect(() => typert.register(HOST_MANIFEST), 'dsh-workspace: typert manifest')
 
+  // 远端 DSH Server 模式：懒加载 —— 这里只装配服务，不连任何主机；
+  // 真正拉起远端进程与隧道发生在用户进入 Server 模式工作区（或点「重启」）时。
+  const remoteServer = new RemoteServerHost(runtime, {
+    ...(config.remoteServerProxy.trim() === '' ? {} : { defaultProxy: config.remoteServerProxy.trim() })
+  })
+  runtime.remoteServer = remoteServer
+  remoteServer.refreshBindings()
+  ctx.effect(
+    () => () => {
+      void remoteServer.dispose()
+    },
+    'dsh-workspace: remote server'
+  )
+  log.info('', 'startup', '远端 DSH Server 模式已装配（懒加载，进入工作区时才连接远端）。')
+
   // 编辑器资源目录：构建产物 lib/assets/，与本文件（lib/index.js）同级。
   // 放在 web 子作用域之外：编辑器资源走远程调用下发，不依赖宿主 HTTP 服务。
   try {
@@ -265,7 +293,10 @@ export function apply(ctx: Context, config: PluginConfig): void {
         keepLocalFiles,
         // 保存主机后已打开的远程会话即时同步（打开 / 关闭都不用重建会话）。
         subscribeHosts: (listener) => runtime.vault.subscribe(listener),
-        localShellAgents
+        localShellAgents,
+        // tool-offload：远端实例注册的 code_context / codegraph 等工具接管到本地会话。
+        // 非 tool-offload 绑定直接返回 undefined（零影响）；失败只降级成日志。
+        offloadTools: (binding, _agent, registry) => mountOffloadTools(runtime, remoteServer, binding, registry)
       }),
     'dsh-workspace: agent tools'
   )
@@ -329,6 +360,59 @@ function mountRemotePrompt(ctx: Context, runtime: WorkspaceRuntime, localShellAg
     }
   })
   if (typeof disposer === 'function') ctx.effect(() => disposer as () => void, 'dsh-workspace: remote prompt')
+}
+
+/**
+ * tool-offload 的本地挂载：为这个远程会话把远端工具 Schema 拉过来并注册同名工具。
+ *
+ * 只对 binding.server.submode === 'tool-offload' 生效；其它模式返回 undefined。
+ * 远端还没就绪时先 ensure（懒加载：进入会话即连接），失败只记日志 —— 底座工具照常可用。
+ */
+function mountOffloadTools(
+  runtime: WorkspaceRuntime,
+  remoteServer: RemoteServerHost | undefined,
+  binding: RemoteBinding,
+  registry: { register(definition: unknown): () => void; get?(name: string, scope?: unknown): unknown }
+): { names: string[]; dispose(): void } | undefined {
+  if (remoteServer === undefined) return undefined
+  if (binding.server === undefined || !binding.server.enabled) return undefined
+  if (binding.server.submode !== 'tool-offload') return undefined
+  let hostKey: string
+  try {
+    hostKey = remoteServer.hostKey(binding.hostId)
+  } catch {
+    return undefined
+  }
+  let disposed = false
+  let inner: (() => void) | undefined
+  void (async () => {
+    const status = await remoteServer.ensure(hostKey)
+    if (disposed || status.localPort === undefined) return
+    const token = remoteServer.peek(hostKey).offloadToken
+    if (token === undefined || token === '') {
+      // 没有 offload 令牌说明远端不是本插件拉起的（或旧版本）：不接管，避免误连到别人的端点。
+      return
+    }
+    const transport = createHttpTransport({ localPort: status.localPort, token })
+    inner = registerOffloadTools({
+      transport,
+      registry: registry as never,
+      log: (message, detail) => {
+        if (detail === undefined) runtime.log.info(binding.hostId, 'remote-server', message)
+        else runtime.log.warn(binding.hostId, 'remote-server', message, detail)
+      }
+    })
+  })().catch((error: unknown) => {
+    runtime.log.warn(binding.hostId, 'remote-server', `远端工具接管失败：${error instanceof Error ? error.message : String(error)}`)
+  })
+  return {
+    names: [],
+    dispose() {
+      disposed = true
+      inner?.()
+      inner = undefined
+    }
+  }
 }
 
 /** 注册终端 WebSocket 升级路由，并在前面挡一道与 /api 网关一致的信任围栏。 */
@@ -493,4 +577,65 @@ function mountTerminalSocket(ctx: Context, runtime: WorkspaceRuntime): void {
     )
   }
   runtime.log.info('', 'startup', '终端与文件传输路由挂载完成。')
+
+  // 远端 DSH Server 的协议级反向代理（HTTP + WebSocket）。
+  // 注意：它**不**承载远端 SPA —— full-proxy 的入口是新标签页打开本地隧道地址，
+  // 这里只服务健康检查 / 诊断 / 工具卸载这类「宿主发起」的请求。
+  const remoteServer = runtime.remoteServer
+  if (remoteServer !== undefined) {
+    const deps = {
+      targetOf: (hostKey: string) => remoteServer.targetOf(hostKey),
+      ensureReady: async (hostKey: string) => {
+        await remoteServer.ensure(hostKey)
+        return remoteServer.targetOf(hostKey)
+      },
+      log: (message: string, detail?: string) => {
+        if (detail === undefined) runtime.log.info('', 'remote-server', message)
+        else runtime.log.warn('', 'remote-server', message, detail)
+      }
+    }
+    ctx.effect(
+      () => face.webServer.register({ kind: 'prefix', path: REMOTE_PROXY_PREFIX, handler: createRemoteProxyHandler(deps) }),
+      'dsh-workspace: remote server HTTP proxy'
+    )
+    ctx.effect(
+      () =>
+        face.webServer.registerUpgrade({
+          path: REMOTE_PROXY_PREFIX,
+          handler: (req, socket, head) => {
+            if (!isTrustedRequest(req, trustedHosts())) {
+              ;(socket as Duplex).destroy()
+              return
+            }
+            createRemoteUpgradeHandler(deps)(req as unknown as IncomingMessage, socket as Duplex, head)
+          }
+        }),
+      'dsh-workspace: remote server WS proxy'
+    )
+  }
+
+  // 本进程若运行在远端、且被引导器赋予了 offload 令牌，就暴露工具端点供本地插件拉取。
+  const offloadToken = process.env.DSHWS_OFFLOAD_TOKEN?.trim() ?? ''
+  if (offloadToken !== '') {
+    ctx.effect(
+      () =>
+        face.webServer.register({
+          kind: 'prefix',
+          path: OFFLOAD_ROUTE_PREFIX,
+          handler: createOffloadHandler({
+            token: offloadToken,
+            tools: () => {
+              try {
+                return getService(ctx, 'tools') as Parameters<typeof createOffloadHandler>[0]['tools'] extends () => infer T ? T : never
+              } catch {
+                return undefined
+              }
+            },
+            log: (message: string, detail?: string) => runtime.log.warn('', 'remote-server', message, detail)
+          })
+        }),
+      'dsh-workspace: offload tools route'
+    )
+    runtime.log.info('', 'startup', '本进程以「远端工具卸载」角色运行，已挂载 /_dshws_tools 端点。')
+  }
 }

@@ -149,7 +149,28 @@ const INPUTS: Record<MethodName, z.ZodType> = {
   }),
   editorAsset: z.object({ name: z.enum(['monaco.js', 'editor.worker.js']), index: z.number().int().min(0).max(1000) }),
   setTakeover: z.object({ enabled: z.boolean() }),
-  createRemoteWorkspace: z.object({ hostId: id, remotePath, title: z.string().trim().min(1).max(120) }),
+  createRemoteWorkspace: z.object({
+    hostId: id,
+    remotePath,
+    title: z.string().trim().min(1).max(120),
+    /** 连接模式；缺省 = agentless（老客户端 / 老调用方行为不变）。 */
+    serverMode: z
+      .object({
+        enabled: z.boolean(),
+        submode: z.enum(['full-proxy', 'tool-offload']),
+        autoSyncPlugins: z.boolean().optional(),
+        proxy: z.string().max(2000).optional(),
+        installCommand: z.string().max(4000).optional(),
+        workspaceSource: z
+          .discriminatedUnion('kind', [
+            z.object({ kind: z.literal('tarball') }),
+            z.object({ kind: z.literal('git'), url: z.string().min(1).max(2000) }),
+            z.object({ kind: z.literal('npm'), spec: z.string().min(1).max(500) })
+          ])
+          .optional()
+      })
+      .optional()
+  }),
   remoteWorkspaces: z.object({}),
   // trusted：查看器「临时解除沙箱」—— 签发不带 CSP sandbox 的独立令牌（见 preview-route.ts 的 Grant.trusted）。
   previewUrl: z.object({ hostId: id, path: remotePath, trusted: z.boolean().optional() }),
@@ -193,7 +214,35 @@ const INPUTS: Record<MethodName, z.ZodType> = {
     })
     .strict(),
   memory: memorySchema(),
-  lan: lanSchema()
+  lan: lanSchema(),
+  remoteServer: remoteServerSchema()
+}
+
+/** 远端 Server 模式：按 op 分派（status / action），工作区绑定由 createRemoteWorkspace 带 serverMode。 */
+function remoteServerSchema() {
+  const hostKey = z.string().trim().min(1).max(500)
+  const serverMode = z
+    .object({
+      enabled: z.boolean(),
+      submode: z.enum(['full-proxy', 'tool-offload']),
+      autoSyncPlugins: z.boolean().optional(),
+      proxy: z.string().max(2000).optional(),
+      installCommand: z.string().max(4000).optional(),
+      workspaceSource: z
+        .discriminatedUnion('kind', [
+          z.object({ kind: z.literal('tarball') }),
+          z.object({ kind: z.literal('git'), url: z.string().min(1).max(2000) }),
+          z.object({ kind: z.literal('npm'), spec: z.string().min(1).max(500) })
+        ])
+        .optional()
+    })
+    .strict()
+  return z.discriminatedUnion('op', [
+    z.object({ op: z.literal('status') }).strict(),
+    z.object({ op: z.literal('action'), action: z.enum(['ensure', 'restart', 'logs', 'sync-plugins', 'disconnect']), hostKey }).strict(),
+    /** 修改某个远程工作区的连接模式（不改路径，只改 serverMode）。 */
+    z.object({ op: z.literal('configure'), localPath: z.string().min(1).max(4096), serverMode: serverMode.nullable() }).strict()
+  ])
 }
 
 /** 局域网访问各 op 的输入校验（严格模式）。localKey 是否匹配由 LanService 判断。 */

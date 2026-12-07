@@ -106,6 +106,18 @@ export interface AgentToolsDeps {
    * 提示词以它为准而不是只看主机配置：两者在同步完成前的瞬间可能不一致。
    */
   localShellAgents?: WeakSet<object>
+  /**
+   * tool-offload：为这个远程会话接管远端 DSH 实例注册的非底座工具。
+   *
+   * 返回 undefined = 该绑定不是 tool-offload 模式（或远端还没就绪），什么都不做；
+   * 返回 `{ names, dispose }` = 已接管的工具名与撤销函数（Agent 释放时调用）。
+   * 实现见 index.ts（它持有 RemoteServerHost 与隧道的生命周期）。
+   */
+  offloadTools?: (
+    binding: RemoteBinding,
+    agent: unknown,
+    registry: { register(definition: unknown): () => void; get?(name: string, scope?: unknown): unknown }
+  ) => { names: string[]; dispose(): void } | undefined
 }
 
 /**
@@ -171,6 +183,8 @@ export function mountAgentTools(ctx: Context, deps: AgentToolsDeps): () => void 
     get(name: string): unknown
   }
   const scopes = new Map<AgentLike, { dispose(): unknown }>()
+  /** tool-offload 接管的远端工具撤销函数（随 Agent 释放一起调用）。 */
+  const offloadOffs = new Map<AgentLike, () => void>()
   const backends = new Map<string, AgentBackend>()
   const backendFor =
     deps.backendFor ??
@@ -588,6 +602,21 @@ export function mountAgentTools(ctx: Context, deps: AgentToolsDeps): () => void 
         })
         return true
       })
+      // tool-offload：把远端 DSH 实例注册的非底座工具（code_context / codegraph …）接管过来。
+      // 远端 Schema 经 SSH 隧道拉取，执行也转发到远端 —— 模型看到的工具与「远端原生」完全一致。
+      // 失败只降级（记一条日志），绝不影响底座工具与已有会话。
+      if (deps.offloadTools !== undefined) {
+        try {
+          const offload = deps.offloadTools(binding, agent, tools)
+          if (offload !== undefined) {
+            offloadOffs.set(agent, offload.dispose)
+            taken.push(`offload(${offload.names.join(',') || 'pending'})`)
+          }
+        } catch (error) {
+          failed.push('offload')
+          deps.rt.log.error(binding.hostId, 'agent', '接管远端工具失败', error)
+        }
+      }
       deps.rt.log.info(
         binding.hostId,
         'agent',
@@ -604,6 +633,9 @@ export function mountAgentTools(ctx: Context, deps: AgentToolsDeps): () => void 
     shellOffs.get(agent)?.()
     deps.localShellAgents?.delete(agent)
     openOffs.get(agent)?.()
+    // 远端工具的注册随 Agent 释放一起撤销（远端服务本身不销毁：同主机其它工作区还在用）。
+    offloadOffs.get(agent)?.()
+    offloadOffs.delete(agent)
     void fiber.dispose()
   }
 

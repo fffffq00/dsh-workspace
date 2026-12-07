@@ -23,6 +23,13 @@ import type { AiChangeBase, AiChangesResult } from './ai-changes.js'
 import type { SubagentLiveResult, TeamTaskCreateInput, TeamTaskMutationResult, TeamTaskUpdateInput, WorkflowRunsResult } from './tasks.js'
 import type { MemoryInput, MemoryOp, MemoryOutputs } from './memory.js'
 import type { LanInput, LanOutput } from './lan.js'
+import type {
+  RemoteServerAction,
+  RemoteServerActionResult,
+  RemoteServerStatusView,
+  RemoteWorkspaceServerView,
+  SaveServerModeInput
+} from './remote-server.js'
 
 export type { RecentTerminal, TerminalView, ListResult, ReadResult, RemoteEntry, RemoveResult, SearchResult, UpdateStatus, UploadView }
 export type { BetterSidebarStatus, BetterSidebarToggleOutput, SidebarPrefs, SidebarPrefsPatch }
@@ -180,7 +187,10 @@ export interface MethodIO {
    * 为远程目录建本地占位目录并登记绑定；返回的 localPath 交给 DSH 创建工作区。
    * remotePath 可以是 SFTP 或 SSH 视角（宿主按路径映射归一化为 SFTP 视角存储）。
    */
-  createRemoteWorkspace: [{ hostId: string; remotePath: string; title: string }, { localPath: string; title: string }]
+  createRemoteWorkspace: [
+    { hostId: string; remotePath: string; title: string; serverMode?: SaveServerModeInput },
+    { localPath: string; title: string }
+  ]
   /** 全部远程工作区（侧边栏据此判断某个会话是不是远程工作区）。 */
   remoteWorkspaces: [Record<string, never>, { workspaces: RemoteWorkspaceView[] }]
   /** 为远程文件签发预览地址（令牌绑定该文件所在的远程工作区根目录）。 */
@@ -249,6 +259,8 @@ export interface MethodIO {
   memory: [MemoryInput, MemoryOutputs[MemoryOp]]
   /** 局域网访问（远程访问）：单方法按 op 分派，每个 op 都返回最新状态。 */
   lan: [LanInput, LanOutput]
+  /** 远端 DSH Server 模式：状态查询 / 运维动作 / 修改某个工作区的连接模式。 */
+  remoteServer: [RemoteServerInput, RemoteServerOutput]
 }
 
 export interface LocalListOutput {
@@ -290,6 +302,26 @@ export interface RemoteWorkspaceView {
   hostId: string
   remotePath: string
   title: string
+  /**
+   * 远端 DSH Server 摘要（连接模式 + 实时状态）。缺省 = agentless 工作区，
+   * 前端据此决定是否显示状态点与运维菜单。
+   */
+  server?: RemoteWorkspaceServerView
+}
+
+/** 远端 Server 模式的输入（按 op 分派，见 wire/manifest.ts 的 remoteServerSchema）。 */
+export type RemoteServerInput =
+  | { op: 'status' }
+  | { op: 'action'; action: RemoteServerAction; hostKey: string }
+  | { op: 'configure'; localPath: string; serverMode: SaveServerModeInput | null }
+
+/** 远端 Server 模式的输出。 */
+export interface RemoteServerOutput {
+  statuses: RemoteServerStatusView[]
+  /** action 的结果（status 查询时为 undefined）。 */
+  result?: RemoteServerActionResult
+  /** configure 之后该工作区的最新视图。 */
+  workspace?: RemoteWorkspaceView
 }
 
 export interface SftpWriteInput {

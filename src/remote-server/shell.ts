@@ -1,0 +1,125 @@
+/*
+ * @Description: 远端 shell 抽象 —— 统一 PATH 补全、超时与文件读写
+ * @Author: YangHeng
+ * @FilePath: /dsh-workspace/src/remote-server/shell.ts
+ *
+ * 为什么单独抽一层：引导器与隧道管理器都要在远端跑命令，但单测不能连 SSH。
+ * 这里定义最小接口 RemoteShell（只有 run），真机实现走 SshPool + execCapture，
+ * 测试用内存实现（见 *.test.ts）。
+ *
+ * 所有命令都显式注入 PATH：SSH `exec` 不加载 .bashrc / .profile，
+ * 交互式登录能用的 node / npm / dsh 在非交互通道里常常找不到。
+ */
+import { execCapture } from '../sftp/exec.js'
+import type { SshConnection } from '../ssh/connection.js'
+import type { WorkspaceRuntime } from '../runtime.js'
+
+export interface ShellResult {
+  stdout: string
+  stderr: string
+  /** 退出码；超时或信号终止时为 null。 */
+  code: number | null
+  timedOut: boolean
+  truncated: boolean
+}
+
+export interface ShellOptions {
+  timeoutMs?: number
+  maxBytes?: number
+  /** 写入命令 stdin 的内容（写完后关闭）。 */
+  input?: string
+}
+
+/** 远端命令通道。实现可以是 SSH，也可以是测试内存替身。 */
+export interface RemoteShell {
+  run(command: string, options?: ShellOptions): Promise<ShellResult>
+}
+
+/** 默认单条命令超时。 */
+export const DEFAULT_SHELL_TIMEOUT_MS = 30_000
+/** 安装类命令（npm install -g）需要更长的预算。 */
+export const INSTALL_TIMEOUT_MS = 600_000
+const DEFAULT_MAX_BYTES = 256 * 1024
+
+/** POSIX shell 单引号转义。 */
+export function shQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+/**
+ * 非交互 SSH 会话的 PATH 补全。
+ *
+ * 顺序：用户 bin 在前（nvm / pnpm / local 装的 node 优先于系统旧版），
+ * 系统目录在后兜底。`$HOME` 由远端展开，不用本地拼接 —— 本地并不知道远端的家目录。
+ */
+export const PATH_PREAMBLE =
+  'export PATH="$HOME/.nvm/versions/node/$(ls -1 "$HOME/.nvm/versions/node" 2>/dev/null | sort -V | tail -1)/bin:$HOME/.local/share/pnpm:$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.asdf/shims:/usr/local/sbin:/usr/local/bin:/opt/conda/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'
+
+/** 把一段脚本包成「注入 PATH + bash -lc」，与交互式登录的可见环境尽量对齐。 */
+export function withPath(script: string): string {
+  return `${PATH_PREAMBLE}; if command -v bash >/dev/null 2>&1; then exec bash -lc ${shQuote(script)}; else exec sh -lc ${shQuote(script)}; fi`
+}
+
+/**
+ * 写远端文件：base64 走 stdin，避免任何引号 / 换行 / 编码问题。
+ * 用 `mkdir -p` 保证父目录存在，`chmod 600` 保护 token。
+ */
+export function writeFileCommand(path: string, content: string): string {
+  const encoded = Buffer.from(content, 'utf8').toString('base64')
+  const tmp = `${path}.tmp`
+  return withPath(
+    `set -e; d=$(dirname ${shQuote(path)}); mkdir -p "$d"; chmod 700 "$d" 2>/dev/null || true; ` +
+      `printf %s ${shQuote(encoded)} | base64 -d > ${shQuote(tmp)} && chmod 600 ${shQuote(tmp)} && mv -f ${shQuote(tmp)} ${shQuote(path)}`
+  )
+}
+
+/** 读远端文件；不存在时 stdout 为空且 code 非 0。 */
+export function readFileCommand(path: string): string {
+  return withPath(`cat ${shQuote(path)} 2>/dev/null`)
+}
+
+/** 删除远端文件（不存在也算成功）。 */
+export function removeFileCommand(path: string): string {
+  return withPath(`rm -f ${shQuote(path)}`)
+}
+
+/** 用 bash 的 /dev/tcp 探活：不依赖 curl / nc，精简容器里也能用。 */
+export function portProbeCommand(host: string, port: number, timeoutSeconds = 3): string {
+  return withPath(
+    `if timeout ${timeoutSeconds} bash -c 'exec 3<>/dev/tcp/${host}/${port}' 2>/dev/null; then echo OPEN; else echo CLOSED; fi`
+  )
+}
+
+/** 基于 SshPool 的真实实现：每次调用取一条 agent 通道执行。 */
+export function createSshShell(rt: WorkspaceRuntime, hostId: string): RemoteShell {
+  return {
+    async run(command, options = {}) {
+      const connection: SshConnection = await rt.pool.acquire(hostId, 'agent', () => rt.resolveHost(hostId))
+      const result = await execCapture(connection, command, {
+        timeoutMs: options.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS,
+        maxBytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
+        ...(options.input === undefined ? {} : { input: options.input })
+      })
+      return {
+        stdout: result.stdout,
+        stderr: result.stderr,
+        code: result.code,
+        timedOut: result.timedOut,
+        truncated: result.truncated
+      }
+    }
+  }
+}
+
+/** 命令是否成功（退出码 0 且没超时）。 */
+export function ok(result: ShellResult): boolean {
+  return result.code === 0 && !result.timedOut
+}
+
+/** 把代理内联进单条命令（不写远端 dotfile，作用域仅限这次安装）。 */
+export function withProxy(command: string, proxy: string | undefined): string {
+  const value = proxy?.trim()
+  if (value === undefined || value === '') return command
+  const quoted = shQuote(value)
+  return `HTTP_PROXY=${quoted} HTTPS_PROXY=${quoted} ALL_PROXY=${quoted} NO_PROXY=${shQuote('127.0.0.1,localhost,::1')} ${command}`
+}

@@ -1,0 +1,361 @@
+/*
+ * @Description: 远端 Server 服务编排 —— 引导 + 隧道 + 状态，供网关 / 代理 / 工具卸载共用
+ * @Author: YangHeng
+ * @FilePath: /dsh-workspace/src/remote-server/service.ts
+ *
+ * 一台主机（hostKey = user@host:port）只有一条记录：{ remotePort, localPort, token, 引导状态 }。
+ * 同一主机的所有工作区共享它 —— 这就是「单主机多工作区复用」的落点。
+ */
+import { BootstrapError, RemoteServerBootstrapper, type BootstrapResult, type PluginSyncSource } from './bootstrapper.js'
+import { hostKeyOf, type RemoteServerConfig } from './config.js'
+import type { RemoteShell } from './shell.js'
+import { TunnelManager, type TunnelDialer, type TunnelPhase } from './tunnel-manager.js'
+import type { RemoteServerState } from './state.js'
+
+/** 前端看到的状态（比隧道状态多一层「引导」语义）。 */
+export type ServerPhase = 'idle' | 'bootstrapping' | 'connecting' | 'ready' | 'reconnecting' | 'error'
+
+export interface ServerStatus {
+  hostKey: string
+  hostId: string
+  phase: ServerPhase
+  submode: 'full-proxy' | 'tool-offload'
+  remotePort?: number
+  localPort?: number
+  /** 已连接时的直接访问地址（新标签页入口）。 */
+  url?: string
+  /** 引导 / 连接过程的最新一步（「初始化远端中...」的副标题）。 */
+  step?: string
+  reconnectCount: number
+  lastError?: string
+  /** 远端日志尾部（仅错误时填充，供前端展开）。 */
+  logTail?: string
+}
+
+export interface RemoteServerServiceDeps {
+  /** 取某主机的 shell（引导用）。 */
+  shellFor(hostId: string): RemoteShell
+  /** 取某主机的隧道拨号器。 */
+  dialerFor(hostId: string): TunnelDialer
+  /** 远端端口探活（隧道健康检查用）。 */
+  probeFor?(hostId: string): (remotePort: number) => Promise<boolean>
+  /** 插件同步来源（undefined = 不同步）。 */
+  pluginSyncFor?(hostId: string): PluginSyncSource | undefined
+  /** 在远端安装本插件（宿主实现：npm pack + SFTP 上传）。不传 = 跳过。 */
+  installWorkspace?(hostId: string, step: (text: string) => void): Promise<void>
+  log?(hostId: string, message: string, detail?: string): void
+  onStatus?(status: ServerStatus): void
+  /** 测试注入。 */
+  createBootstrapper?(options: ConstructorParameters<typeof RemoteServerBootstrapper>[0]): RemoteServerBootstrapper
+  tunnelManager?: TunnelManager
+}
+
+interface Entry {
+  hostKey: string
+  hostId: string
+  config: RemoteServerConfig
+  phase: ServerPhase
+  remotePort: number | undefined
+  localPort: number | undefined
+  token: string | undefined
+  offloadToken: string | undefined
+  step: string | undefined
+  lastError: string | undefined
+  logTail: string | undefined
+  pending: Promise<BootstrapResult & { localPort: number }> | undefined
+}
+
+/** 引导 + 隧道编排。 */
+export class RemoteServerService {
+  private readonly entries = new Map<string, Entry>()
+  private readonly tunnels: TunnelManager
+  private disposed = false
+
+  constructor(private readonly deps: RemoteServerServiceDeps) {
+    this.tunnels =
+      deps.tunnelManager ??
+      new TunnelManager({
+        dialerFor: (hostId) => deps.dialerFor(hostId),
+        ...(deps.probeFor === undefined ? {} : { probeFor: deps.probeFor }),
+        onStatus: (status) => {
+          const entry = this.entries.get(status.hostKey)
+          if (entry === undefined) return
+          entry.localPort = status.localPort ?? entry.localPort
+          entry.phase = mapTunnelPhase(status.phase, entry.phase)
+          if (status.lastError !== undefined) entry.lastError = status.lastError
+          this.emit(entry)
+        },
+        ...(deps.log === undefined
+          ? {}
+          : { log: (message: string) => deps.log?.('', message) })
+      })
+  }
+
+  /** 已缓存的端口信息（不触发任何网络动作）。 */
+  peek(hostKey: string): { localPort?: number; remotePort?: number; token?: string; offloadToken?: string } {
+    const entry = this.entries.get(hostKey)
+    if (entry === undefined) return {}
+    return {
+      ...(entry.localPort === undefined ? {} : { localPort: entry.localPort }),
+      ...(entry.remotePort === undefined ? {} : { remotePort: entry.remotePort }),
+      ...(entry.token === undefined ? {} : { token: entry.token }),
+      ...(entry.offloadToken === undefined ? {} : { offloadToken: entry.offloadToken })
+    }
+  }
+
+  /** 代理层用：已就绪时的远端目标（remotePort + token）。 */
+  targetOf(hostKey: string): { remotePort: number; token: string } | undefined {
+    const entry = this.entries.get(hostKey)
+    if (entry === undefined || entry.phase !== 'ready') return undefined
+    if (entry.remotePort === undefined || entry.token === undefined) return undefined
+    return { remotePort: entry.remotePort, token: entry.token }
+  }
+
+  status(hostKey: string): ServerStatus | undefined {
+    const entry = this.entries.get(hostKey)
+    return entry === undefined ? undefined : this.snapshot(entry)
+  }
+
+  statuses(): ServerStatus[] {
+    return [...this.entries.values()].map((e) => this.snapshot(e))
+  }
+
+  /** 该 hostKey 是否已就绪（代理据此决定要不要懒加载）。 */
+  isReady(hostKey: string): boolean {
+    const entry = this.entries.get(hostKey)
+    return entry?.phase === 'ready' && entry.localPort !== undefined
+  }
+
+  private snapshot(entry: Entry): ServerStatus {
+    const ready = entry.phase === 'ready' && entry.localPort !== undefined
+    return {
+      hostKey: entry.hostKey,
+      hostId: entry.hostId,
+      phase: entry.phase,
+      submode: entry.config.submode,
+      ...(entry.remotePort === undefined ? {} : { remotePort: entry.remotePort }),
+      ...(entry.localPort === undefined ? {} : { localPort: entry.localPort }),
+      ...(ready ? { url: `http://127.0.0.1:${entry.localPort}/?token=${entry.token ?? ''}` } : {}),
+      ...(entry.step === undefined ? {} : { step: entry.step }),
+      reconnectCount: 0,
+      ...(entry.lastError === undefined ? {} : { lastError: entry.lastError }),
+      ...(entry.logTail === undefined ? {} : { logTail: entry.logTail })
+    }
+  }
+
+  private emit(entry: Entry): void {
+    this.deps.onStatus?.(this.snapshot(entry))
+  }
+
+  /**
+   * 确保该主机可用，返回 { localPort, remotePort, token }。
+   * 并发调用合并到同一次引导。
+   */
+  async ensure(input: {
+    hostId: string
+    hostKey: string
+    config: RemoteServerConfig
+  }): Promise<{ localPort: number; remotePort: number; token: string; offloadToken?: string }> {
+    if (this.disposed) throw new Error('远端 Server 服务已释放。')
+    const entry = this.entryOf(input.hostId, input.hostKey, input.config)
+    if (entry.phase === 'ready' && entry.localPort !== undefined && entry.remotePort !== undefined && entry.token !== undefined) {
+      return {
+        localPort: entry.localPort,
+        remotePort: entry.remotePort,
+        token: entry.token,
+        ...(entry.offloadToken === undefined ? {} : { offloadToken: entry.offloadToken })
+      }
+    }
+    if (entry.pending !== undefined) {
+      const result = await entry.pending
+      return {
+        localPort: result.localPort,
+        remotePort: result.remotePort,
+        token: result.token,
+        ...(result.offloadToken === undefined ? {} : { offloadToken: result.offloadToken })
+      }
+    }
+    const attempt = this.bootstrapAndTunnel(entry)
+    entry.pending = attempt
+    try {
+      const result = await attempt
+      return {
+        localPort: result.localPort,
+        remotePort: result.remotePort,
+        token: result.token,
+        ...(result.offloadToken === undefined ? {} : { offloadToken: result.offloadToken })
+      }
+    } finally {
+      if (entry.pending === attempt) entry.pending = undefined
+    }
+  }
+
+  private entryOf(hostId: string, hostKey: string, config: RemoteServerConfig): Entry {
+    let entry = this.entries.get(hostKey)
+    if (entry === undefined) {
+      entry = {
+        hostKey,
+        hostId,
+        config,
+        phase: 'idle',
+        remotePort: config.remotePort,
+        localPort: config.localPort,
+        token: config.token,
+        offloadToken: config.offloadToken,
+        step: undefined,
+        lastError: undefined,
+        logTail: undefined,
+        pending: undefined
+      }
+      this.entries.set(hostKey, entry)
+    } else {
+      entry.config = config
+      entry.hostId = hostId
+    }
+    return entry
+  }
+
+  private async bootstrapAndTunnel(entry: Entry): Promise<BootstrapResult & { localPort: number }> {
+    entry.phase = 'bootstrapping'
+    entry.lastError = undefined
+    entry.logTail = undefined
+    entry.step = '正在初始化远端…'
+    this.emit(entry)
+    try {
+      const bootstrapper = this.makeBootstrapper(entry)
+      const result = await bootstrapper.ensure()
+      entry.remotePort = result.remotePort
+      entry.token = result.token
+      entry.offloadToken = result.offloadToken ?? entry.offloadToken
+      entry.phase = 'connecting'
+      entry.step = '正在建立 SSH 隧道…'
+      this.emit(entry)
+      const localPort = await this.tunnels.ensure({
+        hostKey: entry.hostKey,
+        hostId: entry.hostId,
+        remotePort: result.remotePort
+      })
+      entry.localPort = localPort
+      entry.phase = 'ready'
+      entry.step = undefined
+      this.emit(entry)
+      return { ...result, localPort }
+    } catch (error) {
+      entry.phase = 'error'
+      entry.lastError = error instanceof Error ? error.message : String(error)
+      if (error instanceof BootstrapError && error.detail !== undefined) entry.logTail = error.detail
+      entry.step = undefined
+      this.emit(entry)
+      throw error
+    }
+  }
+
+  private makeBootstrapper(entry: Entry): RemoteServerBootstrapper {
+    const options: ConstructorParameters<typeof RemoteServerBootstrapper>[0] = {
+      hostKey: entry.hostKey,
+      config: entry.config,
+      shell: this.deps.shellFor(entry.hostId),
+      onProgress: (step) => {
+        entry.step = step
+        this.emit(entry)
+      },
+      ...(this.deps.installWorkspace === undefined
+        ? {}
+        : { installWorkspace: (step: (text: string) => void) => this.deps.installWorkspace?.(entry.hostId, step) ?? Promise.resolve() }),
+      ...(this.deps.pluginSyncFor === undefined
+        ? {}
+        : (() => {
+            const source = this.deps.pluginSyncFor?.(entry.hostId)
+            return source === undefined ? {} : { pluginSync: source }
+          })())
+    }
+    return this.deps.createBootstrapper?.(options) ?? new RemoteServerBootstrapper(options)
+  }
+
+  /** 重启远端 server（杀掉进程后重新引导），隧道随之重建。 */
+  async restart(hostId: string, hostKey: string, config: RemoteServerConfig): Promise<ServerStatus> {
+    const entry = this.entryOf(hostId, hostKey, config)
+    entry.phase = 'bootstrapping'
+    entry.step = '正在重启远端 Server…'
+    this.emit(entry)
+    try {
+      const bootstrapper = this.makeBootstrapper(entry)
+      await bootstrapper.stop()
+      await this.tunnels.destroy(hostKey)
+      entry.localPort = undefined
+      const result = await bootstrapper.ensure()
+      entry.remotePort = result.remotePort
+      entry.token = result.token
+      entry.offloadToken = result.offloadToken ?? entry.offloadToken
+      entry.localPort = await this.tunnels.ensure({ hostKey, hostId, remotePort: result.remotePort })
+      entry.phase = 'ready'
+      entry.step = undefined
+      this.emit(entry)
+      return this.snapshot(entry)
+    } catch (error) {
+      entry.phase = 'error'
+      entry.lastError = error instanceof Error ? error.message : String(error)
+      entry.step = undefined
+      this.emit(entry)
+      throw error
+    }
+  }
+
+  /** 读远端日志尾部。 */
+  async logs(hostId: string, hostKey: string, config: RemoteServerConfig, lines = 200): Promise<string> {
+    const entry = this.entryOf(hostId, hostKey, config)
+    return await this.makeBootstrapper(entry).logs(lines)
+  }
+
+  /** 立即同步插件（不重启 server）。 */
+  async syncPlugins(hostId: string, hostKey: string, config: RemoteServerConfig): Promise<{ ok: boolean; step: string }> {
+    const entry = this.entryOf(hostId, hostKey, config)
+    const source = this.deps.pluginSyncFor?.(hostId)
+    if (source === undefined) return { ok: false, step: '未配置插件同步来源' }
+    const bootstrapper = this.makeBootstrapper({ ...entry, config: { ...config, autoSyncPlugins: true } })
+    try {
+      const packages = await source.packages()
+      const result = await bootstrapper.ensure()
+      return { ok: true, step: `已同步 ${packages.length} 个插件（远端端口 ${result.remotePort}）` }
+    } catch (error) {
+      return { ok: false, step: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /** 断开某台主机的隧道（保留远端进程与已记住的端口；下次进入会自动重连）。 */
+  async disconnect(hostKey: string): Promise<void> {
+    const entry = this.entries.get(hostKey)
+    if (entry === undefined) return
+    entry.pending = undefined
+    await this.tunnels.destroy(hostKey)
+    entry.localPort = undefined
+    entry.phase = 'idle'
+    entry.step = undefined
+    entry.lastError = undefined
+    this.emit(entry)
+  }
+
+  /** 释放全部隧道与状态。 */
+  async dispose(): Promise<void> {
+    this.disposed = true
+    await this.tunnels.dispose()
+    this.entries.clear()
+  }
+}
+
+function mapTunnelPhase(phase: TunnelPhase, current: ServerPhase): ServerPhase {
+  switch (phase) {
+    case 'ready':
+      return 'ready'
+    case 'connecting':
+      return 'connecting'
+    case 'reconnecting':
+      return 'reconnecting'
+    case 'error':
+      return 'error'
+    default:
+      return current === 'ready' ? 'idle' : current
+  }
+}
+
+export type { RemoteServerState }
