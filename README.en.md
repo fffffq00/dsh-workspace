@@ -89,6 +89,24 @@ dsh plugin --profile <profile> remove dsh-workspace
 5. Open "Files", "Git repository", "Tasks" and "Side chat" from the right sidebar in any session (local or remote workspace); remote workspace sessions also have "SSH terminal". Each tab can be switched on or off in the Sidebar tab
 6. The Settings tab also has the auto-unlock switch, version info and links such as the [changelog](./CHANGELOG.md) (in Chinese)
 
+### Remote DSH Server mode (optional)
+
+The "Connection mode" field when adding a remote workspace offers three choices:
+
+| Mode | Best for | Behaviour |
+| --- | --- | --- |
+| Lightweight SSH (default) | Almost everything | Files, terminals and tools act on the remote host over SSH; plugins run locally |
+| Remote DSH Server (full proxy) | The remote host can reach the model API | A headless `dsh web` is deployed and started on the remote host; plugins, index databases and background jobs run natively there. A local SSH tunnel is maintained, and "Open in a new tab" shows the remote UI |
+| Remote DSH Server (tool offload) | Intranet GPU nodes with no outbound access | The conversation and local memory stay local; only tools that must scan the remote disk (`code_context`, `codegraph`, ...) are forwarded to the remote instance |
+
+Notes:
+
+- One remote instance per host: every folder on the same `user@host:port` shares the same port and token
+- The first connection checks for `node` / `dsh` and installs this plugin remotely; "Sync local plugins" copies the local web profile's plugin list (Windows-only paths are filtered out)
+- The "Remote server" tab shows the state and `localPort → remotePort`, and offers restart, remote logs and plugin sync
+- Remote state lives in `~/.dsh/remote-server.json`, logs in `~/.dsh/remote-server.log`
+- Older workspaces have no `serverMode` field and behave exactly as before
+
 ## Development
 
 ```bash
