@@ -376,11 +376,18 @@ function mountOffloadTools(
 ): { names: string[]; dispose(): void } | undefined {
   if (remoteServer === undefined) return undefined
   if (binding.server === undefined || !binding.server.enabled) return undefined
-  if (binding.server.submode !== 'tool-offload') return undefined
   let hostKey: string
   try {
     hostKey = remoteServer.hostKey(binding.hostId)
   } catch {
+    return undefined
+  }
+  if (binding.server.submode === 'full-proxy') {
+    // full-proxy：进入这个工作区的会话时顺手预热（引导 + 隧道），
+    // 用户点「在新标签页打开」时就不必再等一次冷启动。失败只记日志。
+    void remoteServer.ensure(hostKey).catch((error: unknown) => {
+      runtime.log.warn(binding.hostId, 'remote-server', `远端 Server 预热失败：${error instanceof Error ? error.message : String(error)}`)
+    })
     return undefined
   }
   let disposed = false
