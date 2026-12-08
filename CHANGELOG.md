@@ -25,6 +25,14 @@
 - 修复：远端插件同步时报 `spawn pnpm ENOENT`。pnpm 被装进 `$HOME/.dsh/dsh-workspace/pnpm/bin/pnpm`，但隔离运行时的 `PATH` 只带了 `pnpm/` 根目录，`dsh plugin add` 内部是 `spawn('pnpm')`（只认 PATH），于是找不到可执行文件。现在 `PATH` 前置 `pnpm/bin` 与 `pnpm/` 两者，`runtimeProbeCommand()` 也先注入同一份 `PATH` 再跑 `pnpm --version` 校验（避免「文件存在但跑不起来」被误判为就绪）（`src/remote-server/runtime.ts`）。
 - 修复：插件同步把包名裸传给 npm，导致未发布到 registry 的插件（如 `github:` 来源）404。现在读本地 web profile 时**保留完整安装 spec**（`dsh-code-index@^0.14.1`、`dsh-code-graph-plugin@github:hoyyang/dsh-code-graph`、`@scope/name@git+https://…`），只跳过指向本机盘符的 `link:` / `file:` 路径（`link:` 一律视为本机绝对路径；`file:` 仅跳过盘符 / 反斜杠 / 绝对路径，相对路径保留），并在步骤日志里明确列出被跳过的插件名；scoped 包名不会被剥掉 `@scope/` 前缀（`src/remote-server/plugin-sync.ts`）。
 - 修复：插件同步改为**逐个安装**并逐包容错。原先 `dsh plugin add a b c` 是一条 pnpm 事务，任何一个包解析失败整条命令失败，其余正常插件全部装不上。现在逐包执行、记录成功数与每个失败包的末行原因，同步完成后若远端守护进程在跑则自动重启使其加载新插件；「立即同步插件」走 `skipReuse` 强制真正执行同步（否则健康实例会命中快路径把同步整段跳过），结果经 `remoteServer` 的 `action` 返回 `plugins: { installed, failed[], skipped[] }`，前端在通知里逐条列出失败包（`bootstrapper.ts`、`service.ts`、`host.ts`、`gateway.ts`、`src/wire/remote-server.ts`、`src/client/page/RemoteServerPane.tsx`）。
+- 新增：**一键同步本地登录 / 模型配置与自动挂载目标工作区**，消除打开远端页面时的「开始使用（登录 / API Key）」与「无法创建默认工作区」两个弹窗（新增 `src/remote-server/profile-sync.ts`）：
+  - 登录凭据：读本机 `~/.dsh/.credentials.yaml`（DSH 自身的明文库，无需解密），按 `records` / `refs` 段与远端**合并**后写入远端同名文件 —— 同名以本地为准（本地 key 更新），远端独有项保留。对外只暴露 `summarizeCredentials()` 的名字列表与字节数，**任何日志、报告、前端提示里都不出现密钥值**。
+  - 模型配置：读本机 `~/.dsh/profiles/web/cordis.patch.yml`，按 patch 条目的 `id` 合并（`llm-pi-ai` 的 provider / baseURL / models、`agent-default-model` 的默认模型等），同名以本地为准、远端独有 id 保留。
+  - 工作区注册：把本次远程目录（同主机多工作区时是**全部**目录）写进远端 `~/.dsh/storages/workspace.json`，同时置 `global.initialized = true`、补 `workspaceIds`、把 `defaultWorkspaceId` 指向默认目录，并清掉上次中断遗留的 `pendingMutation`。远端已有工作区、归档 / 置顶集合原样保留；同路径已注册时复用 id 只刷新 `updatedAt`（幂等）。
+  - 时序：两者都在**拉起守护进程之前**完成 —— 远端启动时只读一次 `~/.dsh`，晚写要等下次重启才生效。复用快路径上也照样同步；若注册表内容真的变了，会先停掉旧进程再重启（这是唯一允许在快路径上重启的场景）。
+  - 全局记忆（可选，默认关）：按条目 `id` 并集合并 `workspaces/memory/global.json` 与 `settings.json`；项目记忆绑定本机工作区 uuid，不同步。
+  - 新配置项（绑定级，均可在「添加工作区」弹窗勾选）：`autoSyncProfile`（默认 true）、`autoRegisterWorkspace`（默认 true）、`syncMemory`（默认 false）；新增进度阶段 `sync-profile`（62%）与 `register-workspace`（70%），中英文案与 `WireServerStage` 同步补齐。
+- 测试：新增 `src/remote-server/profile-sync.test.ts`（17 条：凭据摘要不含值、合并保留远端独有项、本地优先、patch 按 id 合并、注册表 initialized / workspaceIds / defaultWorkspaceId / 幂等复用 id / 损坏文件重建 / 清 pendingMutation / 路径归一、记忆按 id 并集）；`bootstrapper.test.ts` 新增两条集成用例（凭据与模型配置合并写入且日志不含密钥、工作区注册写入 initialized=true 并把指定目录设为默认）。
 ## 0.14.0（2026-11-23）
 
 - 新增：独立的手机 H5 页面 `/dsh-workspace/m/`（只能经「远程访问」反向代理打开，受登录 cookie 保护，本机直连返回 404）。不加载宿主 Web 外壳，自带 React 独立打包、按面板分片懒加载并预压缩 gzip，首屏入口 gzip 约 56KB（原外壳主包约 970KB 且未压缩）。手机访问首页时代理 302 跳到 H5；页面菜单「切换桌面版」写入 `dshws_desktop` cookie，30 天内不再跳转。

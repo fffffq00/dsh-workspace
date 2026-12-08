@@ -608,6 +608,83 @@ describe('引导器', () => {
     expect(shell.ran(/setsid nohup/)).toBe(true)
   })
 
+  it('同步登录凭据与模型配置：合并写入远端，且日志里不出现密钥值', async () => {
+    const shell = new FakeShell()
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
+      .on(/--version/, { stdout: '0.2.2' })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/cat .*\.credentials\.yaml/, { stdout: 'version: 1\nrecords:\nrefs:\n  REMOTE_KEY: sk-remote\n' })
+      .on(/cat .*cordis\.patch\.yml/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/pgrep -f/, { stdout: '42' })
+      .on(/setsid nohup/, { stdout: '42' })
+    const steps: string[] = []
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      sleep: async () => undefined,
+      profileSync: {
+        async credentials() {
+          return 'version: 1\nrecords:\nrefs:\n  LOCAL_KEY: sk-local-secret\n'
+        },
+        async patch() {
+          return '- id: llm-pi-ai\n  config:\n    providers:\n      tianxun: {}\n'
+        }
+      }
+    })
+    const result = await bootstrapper.ensure(steps)
+    expect(result.profile?.credentials).toContain('LOCAL_KEY')
+    expect(result.profile?.patchIds).toContain('llm-pi-ai')
+    // 写入命令存在，且内容里同时有本地与远端独有项（base64 编码后比较长度即可确认合并过）
+    const writes = shell.commands.filter((c) => /\.credentials\.yaml/.test(c) && /base64 -d/.test(c))
+    expect(writes.length).toBe(1)
+    const decoded = Buffer.from(/([A-Za-z0-9+/=]{40,})/.exec(writes[0] ?? '')?.[1] ?? '', 'base64').toString('utf8')
+    expect(decoded).toContain('sk-local-secret')
+    expect(decoded).toContain('REMOTE_KEY')
+    // 关键：任何一步的日志文案都不能带出密钥
+    const logged = steps.join('\n')
+    expect(logged).not.toContain('sk-local-secret')
+    expect(logged).not.toContain('sk-remote')
+    expect(logged).toContain('已同步登录凭据')
+  })
+
+  it('注册远端工作区：写入 initialized=true 并把本次目录设为默认', async () => {
+    const shell = new FakeShell()
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
+      .on(/--version/, { stdout: '0.2.2' })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/cat .*storages\/workspace\.json/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/pgrep -f/, { stdout: '42' })
+      .on(/setsid nohup/, { stdout: '42' })
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      sleep: async () => undefined,
+      workspaceRegistration: { paths: ['/root/test', '/root/other'], defaultPath: '/root/test' }
+    })
+    const result = await bootstrapper.ensure()
+    expect(result.workspace?.registered.map((item) => item.path)).toEqual(['/root/test', '/root/other'])
+    expect(result.workspace?.defaultPath).toBe('/root/test')
+    const write = shell.commands.find((c) => /storages\/workspace\.json/.test(c) && /base64 -d/.test(c)) ?? ''
+    const decoded = Buffer.from(/([A-Za-z0-9+/=]{40,})/.exec(write)?.[1] ?? '', 'base64').toString('utf8')
+    const parsed = JSON.parse(decoded) as {
+      global: { initialized: boolean; workspaceIds: string[]; defaultWorkspaceId: string }
+      tables: { workspaces: Record<string, { path: string }> }
+    }
+    expect(parsed.global.initialized).toBe(true)
+    expect(parsed.global.workspaceIds).toHaveLength(2)
+    expect(parsed.tables.workspaces[parsed.global.defaultWorkspaceId]?.path).toBe('/root/test')
+  })
+
   it('已有健康实例时走快路径：跳过安装与加锁，直接复用', async () => {
     const state = { pid: 5, port: 23456, token: 't', startedAt: 'x', hostKey: 'root@h:22' }
     const shell = new FakeShell()

@@ -11,7 +11,11 @@ import {
   RemoteServerBootstrapper,
   type BootstrapResult,
   type PluginSyncReport,
-  type PluginSyncSource
+  type PluginSyncSource,
+  type ProfileSyncReport,
+  type ProfileSyncSource,
+  type WorkspaceRegisterReport,
+  type WorkspaceRegistrationTarget
 } from './bootstrapper.js'
 import { hostKeyOf, type RemoteServerConfig } from './config.js'
 import type { RemoteShell } from './shell.js'
@@ -47,6 +51,10 @@ export interface ServerStatus {
   lastError?: string
   /** 远端日志尾部（仅错误时填充，供前端展开）。 */
   logTail?: string
+  /** 最近一次同步的登录 / 模型配置摘要（只有名字，绝不含密钥）。 */
+  profile?: ProfileSyncReport
+  /** 最近一次远端工作区注册结果。 */
+  workspace?: WorkspaceRegisterReport
 }
 
 export interface RemoteServerServiceDeps {
@@ -58,6 +66,15 @@ export interface RemoteServerServiceDeps {
   probeFor?(hostId: string): (remotePort: number) => Promise<boolean>
   /** 插件同步来源（undefined = 不同步）。 */
   pluginSyncFor?(hostId: string): PluginSyncSource | undefined
+  /** 登录 / 模型配置同步来源（undefined = 不同步）。 */
+  profileSyncFor?(hostId: string): ProfileSyncSource | undefined
+  /**
+   * 该主机下要注册进远端注册表的目录（undefined = 不注册）。
+   *
+   * 由宿主按 hostKey 汇总所有绑定，而不是只看「当前这个」：同一台机器上的多个工作区
+   * 应该一次性都出现在远端侧边栏里，否则用户每切一个目录就要重新引导一次。
+   */
+  workspaceRegistrationFor?(hostId: string): WorkspaceRegistrationTarget | undefined
   /** 在远端安装本插件（宿主实现：npm pack + SFTP 上传）。不传 = 跳过。 */
   installWorkspace?(hostId: string, step: (text: string) => void): Promise<void>
   log?(hostId: string, message: string, detail?: string): void
@@ -81,6 +98,8 @@ interface Entry {
   errorStage: BootstrapStage | undefined
   lastError: string | undefined
   logTail: string | undefined
+  profile: ProfileSyncReport | undefined
+  workspace: WorkspaceRegisterReport | undefined
   pending: Promise<BootstrapResult & { localPort: number }> | undefined
 }
 
@@ -178,7 +197,9 @@ export class RemoteServerService {
       ...(entry.config.proxy === undefined ? {} : { proxy: entry.config.proxy }),
       reconnectCount: 0,
       ...(entry.lastError === undefined ? {} : { lastError: entry.lastError }),
-      ...(entry.logTail === undefined ? {} : { logTail: entry.logTail })
+      ...(entry.logTail === undefined ? {} : { logTail: entry.logTail }),
+      ...(entry.profile === undefined ? {} : { profile: entry.profile }),
+      ...(entry.workspace === undefined ? {} : { workspace: entry.workspace })
     }
   }
 
@@ -253,6 +274,8 @@ export class RemoteServerService {
         errorStage: undefined,
         lastError: undefined,
         logTail: undefined,
+        profile: undefined,
+        workspace: undefined,
         pending: undefined
       }
       this.entries.set(hostKey, entry)
@@ -277,6 +300,8 @@ export class RemoteServerService {
       entry.remotePort = result.remotePort
       entry.token = result.token
       entry.offloadToken = result.offloadToken ?? entry.offloadToken
+      entry.profile = result.profile ?? entry.profile
+      entry.workspace = result.workspace ?? entry.workspace
       entry.phase = 'connecting'
       entry.step = '正在建立 SSH 隧道…'
       this.applyProgress(entry, progressOf('tunnel', `127.0.0.1 → 127.0.0.1:${result.remotePort}`))
@@ -322,6 +347,18 @@ export class RemoteServerService {
         : (() => {
             const source = this.deps.pluginSyncFor?.(entry.hostId)
             return source === undefined ? {} : { pluginSync: source }
+          })()),
+      ...(this.deps.profileSyncFor === undefined
+        ? {}
+        : (() => {
+            const source = this.deps.profileSyncFor?.(entry.hostId)
+            return source === undefined ? {} : { profileSync: source }
+          })()),
+      ...(this.deps.workspaceRegistrationFor === undefined
+        ? {}
+        : (() => {
+            const target = this.deps.workspaceRegistrationFor?.(entry.hostId)
+            return target === undefined ? {} : { workspaceRegistration: target }
           })())
     }
     return this.deps.createBootstrapper?.(options) ?? new RemoteServerBootstrapper(options)
@@ -346,6 +383,8 @@ export class RemoteServerService {
       entry.remotePort = result.remotePort
       entry.token = result.token
       entry.offloadToken = result.offloadToken ?? entry.offloadToken
+      entry.profile = result.profile ?? entry.profile
+      entry.workspace = result.workspace ?? entry.workspace
       entry.phase = 'connecting'
       this.applyProgress(entry, progressOf('tunnel', `127.0.0.1 → 127.0.0.1:${result.remotePort}`))
       entry.localPort = await this.tunnels.ensure({ hostKey, hostId, remotePort: result.remotePort })

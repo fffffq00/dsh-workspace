@@ -41,6 +41,19 @@ export interface RemoteServerConfig {
   offloadToken?: string
   /** 是否自动把本地 web profile 的插件清单同步到远端。 */
   autoSyncPlugins?: boolean
+  /**
+   * 是否自动把本机的登录凭据（`~/.dsh/.credentials.yaml`）与模型配置
+   * （`profiles/web/cordis.patch.yml`）同步到远端。**缺省为 true**：
+   * 新装的远端没有凭据时一定会弹「开始使用」。
+   */
+  autoSyncProfile?: boolean
+  /**
+   * 是否把本次远程目录注册进远端工作区注册表并设为默认工作区。
+   * **缺省为 true**：不注册就会弹「无法创建默认工作区」。
+   */
+  autoRegisterWorkspace?: boolean
+  /** 是否同步本机全局记忆（默认 false，记忆带个人内容需显式开启）。 */
+  syncMemory?: boolean
   /** 安装 dsh / 插件时内联的 HTTP 代理（例如 http://10.7.26.129:7890）；空 = 不用代理。 */
   proxy?: string
   /** 远端安装 dsh 的命令模板，默认 `npm install -g @deepseek-ai/dsh`。 */
@@ -55,7 +68,9 @@ export interface RemoteServerConfig {
 export const DEFAULT_SERVER_CONFIG: Readonly<RemoteServerConfig> = Object.freeze({
   enabled: true,
   submode: 'full-proxy',
-  autoSyncPlugins: true
+  autoSyncPlugins: true,
+  autoSyncProfile: true,
+  autoRegisterWorkspace: true
 })
 
 /** agentless（未启用）时的占位配置。 */
@@ -118,6 +133,9 @@ export function normalizeServerConfig(input: unknown): RemoteServerConfig | unde
   const offloadToken = str(raw.offloadToken, 4000)
   if (offloadToken !== undefined) config.offloadToken = offloadToken
   if (typeof raw.autoSyncPlugins === 'boolean') config.autoSyncPlugins = raw.autoSyncPlugins
+  if (typeof raw.autoSyncProfile === 'boolean') config.autoSyncProfile = raw.autoSyncProfile
+  if (typeof raw.autoRegisterWorkspace === 'boolean') config.autoRegisterWorkspace = raw.autoRegisterWorkspace
+  if (typeof raw.syncMemory === 'boolean') config.syncMemory = raw.syncMemory
   const proxy = str(raw.proxy, 2000)
   if (proxy !== undefined) config.proxy = proxy
   const installCommand = str(raw.installCommand, 4000)
@@ -138,6 +156,9 @@ export function serializeServerConfig(config: RemoteServerConfig | undefined): R
   if (config.token !== undefined) out.token = config.token
   if (config.offloadToken !== undefined) out.offloadToken = config.offloadToken
   if (config.autoSyncPlugins !== undefined) out.autoSyncPlugins = config.autoSyncPlugins
+  if (config.autoSyncProfile !== undefined) out.autoSyncProfile = config.autoSyncProfile
+  if (config.autoRegisterWorkspace !== undefined) out.autoRegisterWorkspace = config.autoRegisterWorkspace
+  if (config.syncMemory !== undefined) out.syncMemory = config.syncMemory
   if (config.proxy !== undefined) out.proxy = config.proxy
   if (config.installCommand !== undefined) out.installCommand = config.installCommand
   if (config.workspaceSource !== undefined) out.workspaceSource = config.workspaceSource

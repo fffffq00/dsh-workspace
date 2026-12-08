@@ -226,6 +226,12 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
   /** 连接模式（远端 DSH Server 模式）；agentless 是默认，老行为完全不变。 */
   const [mode, setMode] = useState<WireConnectionMode>('agentless')
   const [syncPlugins, setSyncPlugins] = useState(true)
+  /** 同步本机登录凭据与模型配置（默认开：不勾远端会弹「开始使用」）。 */
+  const [syncProfile, setSyncProfile] = useState(true)
+  /** 把本次远程目录注册进远端注册表并设为默认（默认开：不勾远端会弹「无法创建默认工作区」）。 */
+  const [registerWorkspace, setRegisterWorkspace] = useState(true)
+  /** 同步全局记忆（默认关：记忆带个人内容，需显式开启）。 */
+  const [syncMemory, setSyncMemory] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   /** 远端安装代理：只作用于「远端下载 Node / 装 dsh / 装插件」的命令，与主机 SSH 出站代理无关。 */
   const [proxy, setProxy] = useState('')
@@ -529,6 +535,9 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
     enabled: true,
     submode: mode === 'tool-offload' ? 'tool-offload' : 'full-proxy',
     autoSyncPlugins: syncPlugins,
+    autoSyncProfile: syncProfile,
+    autoRegisterWorkspace: registerWorkspace,
+    ...(syncMemory ? { syncMemory: true } : {}),
     ...(proxy.trim() === '' ? {} : { proxy: proxy.trim() }),
     ...(installCommand.trim() === '' ? {} : { installCommand: installCommand.trim() }),
     ...(sourceKind === 'tarball'
@@ -985,6 +994,25 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
                   {t('rs.syncPlugins')}
                 </label>
                 <div className="dshws-pk-rail-note">{t('rs.syncPlugins.hint')}</div>
+                <label className="dshws-check">
+                  <input type="checkbox" checked={syncProfile} onChange={(e) => setSyncProfile(e.target.checked)} />
+                  {t('rs.syncProfile')}
+                </label>
+                <div className="dshws-pk-rail-note">{t('rs.syncProfile.hint')}</div>
+                <label className="dshws-check">
+                  <input
+                    type="checkbox"
+                    checked={registerWorkspace}
+                    onChange={(e) => setRegisterWorkspace(e.target.checked)}
+                  />
+                  {t('rs.registerWorkspace')}
+                </label>
+                <div className="dshws-pk-rail-note">{t('rs.registerWorkspace.hint')}</div>
+                <label className="dshws-check">
+                  <input type="checkbox" checked={syncMemory} onChange={(e) => setSyncMemory(e.target.checked)} />
+                  {t('rs.syncMemory')}
+                </label>
+                <div className="dshws-pk-rail-note">{t('rs.syncMemory.hint')}</div>
                 <label className="dshws-add-row">
                   <span>{t('rs.proxy.install')}</span>
                   <input

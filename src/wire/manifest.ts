@@ -159,6 +159,9 @@ const INPUTS: Record<MethodName, z.ZodType> = {
         enabled: z.boolean(),
         submode: z.enum(['full-proxy', 'tool-offload']),
         autoSyncPlugins: z.boolean().optional(),
+        autoSyncProfile: z.boolean().optional(),
+        autoRegisterWorkspace: z.boolean().optional(),
+        syncMemory: z.boolean().optional(),
         proxy: z.string().max(2000).optional(),
         installCommand: z.string().max(4000).optional(),
         workspaceSource: z
@@ -226,6 +229,9 @@ function remoteServerSchema() {
       enabled: z.boolean(),
       submode: z.enum(['full-proxy', 'tool-offload']),
       autoSyncPlugins: z.boolean().optional(),
+      autoSyncProfile: z.boolean().optional(),
+      autoRegisterWorkspace: z.boolean().optional(),
+      syncMemory: z.boolean().optional(),
       proxy: z.string().max(2000).optional(),
       installCommand: z.string().max(4000).optional(),
       workspaceSource: z

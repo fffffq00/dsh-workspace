@@ -1122,6 +1122,14 @@ export class WorkspaceGateway extends RemoteService {
             enabled: true,
             submode: input.serverMode.submode,
             autoSyncPlugins: input.serverMode.autoSyncPlugins ?? existing?.autoSyncPlugins ?? true,
+            // 登录配置同步与工作区注册默认开（关掉就会重新出现「开始使用 / 无法创建默认工作区」弹窗）。
+            autoSyncProfile: input.serverMode.autoSyncProfile ?? existing?.autoSyncProfile ?? true,
+            autoRegisterWorkspace: input.serverMode.autoRegisterWorkspace ?? existing?.autoRegisterWorkspace ?? true,
+            ...(input.serverMode.syncMemory === undefined
+              ? existing?.syncMemory === undefined
+                ? {}
+                : { syncMemory: existing.syncMemory }
+              : { syncMemory: input.serverMode.syncMemory }),
             // 保留已记住的端口 / token：同主机多工作区共享同一份，重新配置模式不该丢掉它。
             ...(existing?.remotePort === undefined ? {} : { remotePort: existing.remotePort }),
             ...(existing?.localPort === undefined ? {} : { localPort: existing.localPort }),
@@ -1267,6 +1275,11 @@ export class WorkspaceGateway extends RemoteService {
                 enabled: true,
                 submode: input.serverMode.submode,
                 autoSyncPlugins: input.serverMode.autoSyncPlugins ?? true,
+                // 登录配置同步与工作区注册默认开 —— 这两项不写，远端页面必弹
+                // 「开始使用（登录 / API Key）」和「无法创建默认工作区」。
+                autoSyncProfile: input.serverMode.autoSyncProfile ?? true,
+                autoRegisterWorkspace: input.serverMode.autoRegisterWorkspace ?? true,
+                ...(input.serverMode.syncMemory === undefined ? {} : { syncMemory: input.serverMode.syncMemory }),
                 ...(input.serverMode.proxy === undefined ? {} : { proxy: input.serverMode.proxy }),
                 ...(input.serverMode.installCommand === undefined ? {} : { installCommand: input.serverMode.installCommand }),
                 ...(input.serverMode.workspaceSource === undefined ? {} : { workspaceSource: input.serverMode.workspaceSource }),
@@ -1325,6 +1338,9 @@ export class WorkspaceGateway extends RemoteService {
       enabled: true,
       submode: server.submode,
       autoSyncPlugins: server.autoSyncPlugins,
+      ...(server.autoSyncProfile === undefined ? {} : { autoSyncProfile: server.autoSyncProfile }),
+      ...(server.autoRegisterWorkspace === undefined ? {} : { autoRegisterWorkspace: server.autoRegisterWorkspace }),
+      ...(server.syncMemory === undefined ? {} : { syncMemory: server.syncMemory }),
       ...(server.proxy === undefined ? {} : { proxy: server.proxy }),
       ...(server.installCommand === undefined ? {} : { installCommand: server.installCommand }),
       ...(server.workspaceSource === undefined ? {} : { workspaceSource: server.workspaceSource }),

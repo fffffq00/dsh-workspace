@@ -18,6 +18,8 @@ export type WireServerStage =
   | 'install-dsh'
   | 'install-workspace'
   | 'sync-plugins'
+  | 'sync-profile'
+  | 'register-workspace'
   | 'reuse'
   | 'launch'
   | 'tunnel'
@@ -111,6 +113,12 @@ export interface SaveServerModeInput {
   enabled: boolean
   submode: 'full-proxy' | 'tool-offload'
   autoSyncPlugins?: boolean
+  /** 同步本机登录凭据与模型配置（默认 true）。 */
+  autoSyncProfile?: boolean
+  /** 把本次远程目录注册进远端注册表并设为默认（默认 true）。 */
+  autoRegisterWorkspace?: boolean
+  /** 同步本机全局记忆（默认 false）。 */
+  syncMemory?: boolean
   /** 安装 dsh 与插件时内联的 HTTP 代理。 */
   proxy?: string
   /** 远端 dsh 安装命令（留空用默认）。 */

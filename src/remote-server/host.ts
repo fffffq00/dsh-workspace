@@ -16,6 +16,8 @@ import { RemoteServerService, type ServerStatus } from './service.js'
 import type { PluginSyncReport } from './bootstrapper.js'
 import { hostKeyOf, type RemoteServerConfig } from './config.js'
 import { collectPluginPackages, createPluginSyncSource, readWebProfile, SELF_PACKAGE } from './plugin-sync.js'
+import { createProfileSyncSource } from './profile-sync.js'
+import type { ProfileSyncSource, WorkspaceRegistrationTarget } from './bootstrapper.js'
 import { portProbeCommand } from './shell.js'
 import { installWorkspaceOnRemote, type Uploader } from './workspace-install.js'
 import { mkdtempSync } from 'node:fs'
@@ -59,6 +61,8 @@ export class RemoteServerHost {
         dialerFor: (hostId) => this.dialerFor(hostId),
         probeFor: (hostId) => this.probeFor(hostId),
         pluginSyncFor: (hostId) => this.pluginSyncFor(hostId),
+        profileSyncFor: (hostId) => this.profileSyncFor(hostId),
+        workspaceRegistrationFor: (hostId) => this.workspaceRegistrationFor(hostId),
         installWorkspace: (hostId, step) => this.installWorkspace(hostId, this.effectiveConfig(this.configOfHost(hostId) ?? { enabled: true, submode: 'full-proxy' }), step),        log: (hostId, message, detail) => {
           if (detail === undefined) this.rt.log.info(hostId, 'remote-server', message)
           else this.rt.log.warn(hostId, 'remote-server', message, detail)
@@ -123,6 +127,44 @@ export class RemoteServerHost {
     const config = this.configOfHost(hostId)
     if (config === undefined || config.autoSyncPlugins !== true) return undefined
     return createPluginSyncSource()
+  }
+
+  /**
+   * 登录 / 模型配置同步来源。
+   *
+   * 开关跟着 `autoSyncProfile`（缺省 = 开）：新装的远端没有凭据时一定弹「开始使用」，
+   * 所以默认同步，只有用户显式关掉才跳过。
+   */
+  private profileSyncFor(hostId: string): ProfileSyncSource | undefined {
+    const config = this.configOfHost(hostId)
+    if (config === undefined || config.autoSyncProfile === false) return undefined
+    return createProfileSyncSource()
+  }
+
+  /**
+   * 该主机下所有 Server 工作区的远端目录 → 注册目标。
+   *
+   * 一次把整台机器的目录都写进远端注册表：远端侧边栏列出全部工作区，用户在标签页里
+   * 直接切换，不必每换一个目录就重新引导一遍。默认工作区取「当前最早创建的那个」
+   * （稳定顺序，避免每次 ensure 都换默认、页面跟着跳）。
+   */
+  private workspaceRegistrationFor(hostId: string): WorkspaceRegistrationTarget | undefined {
+    const config = this.configOfHost(hostId)
+    if (config === undefined || config.autoRegisterWorkspace === false) return undefined
+    let hostKey: string
+    try {
+      hostKey = this.hostKey(hostId)
+    } catch {
+      return undefined
+    }
+    const bindings = this.bindingsFor(hostKey).filter((binding) => binding.server !== undefined)
+    const paths = bindings
+      .map((binding) => binding.execPath ?? binding.remotePath)
+      .map((item) => item.trim())
+      .filter((item) => item !== '')
+    if (paths.length === 0) return undefined
+    const ordered = [...new Set(paths)]
+    return { paths: ordered, defaultPath: ordered[0] as string }
   }
 
   /**

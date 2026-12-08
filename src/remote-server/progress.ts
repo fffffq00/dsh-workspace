@@ -16,6 +16,8 @@ export type BootstrapStage =
   | 'install-dsh'
   | 'install-workspace'
   | 'sync-plugins'
+  | 'sync-profile'
+  | 'register-workspace'
   | 'reuse'
   | 'launch'
   | 'tunnel'
@@ -28,6 +30,10 @@ export const STAGE_PROGRESS: Record<BootstrapStage, number> = {
   'install-dsh': 30,
   'install-workspace': 45,
   'sync-plugins': 55,
+  // 登录 / 模型配置同步：紧接插件同步之后，都在「起进程」之前完成。
+  'sync-profile': 62,
+  // 工作区注册必须在进程起来之前写好：远端启动时读一次注册表决定默认工作区。
+  'register-workspace': 70,
   reuse: 80,
   launch: 80,
   tunnel: 95,
@@ -41,6 +47,8 @@ const STAGE_ORDER: readonly BootstrapStage[] = [
   'install-dsh',
   'install-workspace',
   'sync-plugins',
+  'sync-profile',
+  'register-workspace',
   'reuse',
   'launch',
   'tunnel',

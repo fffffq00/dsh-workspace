@@ -55,7 +55,29 @@ import {
   type RemoteServerState
 } from './state.js'
 import type { RemoteServerConfig } from './config.js'
+import {
+  CREDENTIALS_FILE,
+  WORKSPACE_REGISTRY_FILE,
+  mergeCredentials,
+  mergeMemoryJson,
+  mergePatchYaml,
+  mergeWorkspaceRegistry,
+  patchEntryIds,
+  summarizeCredentials
+} from './profile-sync.js'
 import { progressOf, type BootstrapProgress, type BootstrapStage } from './progress.js'
+
+/** 远端登录凭据库（DSH 自己的明文库）。 */
+const REMOTE_CREDENTIALS_FILE = `$HOME/.dsh/${CREDENTIALS_FILE}`
+/** 远端模型配置（web profile 的 patch 层）。 */
+const REMOTE_PATCH_FILE = '$HOME/.dsh/profiles/web/cordis.patch.yml'
+/** 远端工作区注册表（storage-json single-layout 单元）。 */
+const REMOTE_WORKSPACE_REGISTRY = `$HOME/.dsh/${WORKSPACE_REGISTRY_FILE}`
+
+/** 统一取错误文本（避免各处重复写 `error instanceof Error` 三目）。 */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
 
 /** 引导结果：可直接交给隧道管理器。 */
 export interface BootstrapResult {
@@ -70,6 +92,10 @@ export interface BootstrapResult {
   steps: string[]
   /** 本次插件同步结果（未开启同步时为 undefined）。 */
   plugins?: PluginSyncReport
+  /** 本次登录 / 模型配置同步结果（未开启时为 undefined）。 */
+  profile?: ProfileSyncReport
+  /** 本次远端工作区注册结果（未注册时为 undefined）。 */
+  workspace?: WorkspaceRegisterReport
 }
 
 /** 引导失败：带可读原因与远端日志尾部。 */
@@ -99,6 +125,10 @@ export interface BootstrapOptions {
   pollIntervalMs?: number
   /** 本地 web profile 的插件清单来源（undefined = 不同步）。 */
   pluginSync?: PluginSyncSource
+  /** 本地登录 / 模型配置来源（undefined = 不同步）。 */
+  profileSync?: ProfileSyncSource
+  /** 要注册进远端注册表的工作区目录（undefined = 不注册）。 */
+  workspaceRegistration?: WorkspaceRegistrationTarget
   /**
    * 在远端安装 dsh-workspace 本身（远端要跑本插件才能提供 offload 端点与 web UI）。
    * 由宿主提供：它持有 SFTP 通道与本地打包能力；单测不传则跳过。
@@ -149,6 +179,48 @@ export interface PluginSyncReport {
   skipped: string[]
 }
 
+/**
+ * 登录 / 模型配置同步的来源（宿主实现，引导器只消费）。
+ *
+ * 凭据**只以原文形式**经过这里：引导器把它原样写进远端 `.credentials.yaml`，
+ * 既不解析也不打日志。对外可展示的只有 `credentialsSummary()`。
+ */
+export interface ProfileSyncSource {
+  /** 本机 `.credentials.yaml` 原文；空串 = 本机没有凭据库。 */
+  credentials(): Promise<string>
+  /** 本机 `cordis.patch.yml` 原文；空串 = 没有。 */
+  patch(): Promise<string>
+  /** 本机全局记忆文件（path 为远端绝对路径，content 为原文）。 */
+  memory?(): Promise<Array<{ path: string; content: string }>>
+}
+
+/** 一次登录 / 模型配置同步的结果（日志与前端提示用，绝不含密钥）。 */
+export interface ProfileSyncReport {
+  /** 同步过去的凭据名（只有名字）。 */
+  credentials: string[]
+  /** 合并进 patch 的条目 id。 */
+  patchIds: string[]
+  /** 同步的记忆文件数。 */
+  memoryFiles: number
+  /** 出过问题但被跳过的小结（例如远端文件读不出来）。 */
+  warnings: string[]
+}
+
+/** 远端工作区注册目标：把哪些远端目录写进远端注册表、哪个当默认。 */
+export interface WorkspaceRegistrationTarget {
+  /** 要注册的远端目录（POSIX 绝对路径）。 */
+  paths: string[]
+  /** 设为默认工作区的那个（必须是 paths 之一）。 */
+  defaultPath: string
+}
+
+/** 一次工作区注册的结果。 */
+export interface WorkspaceRegisterReport {
+  registered: Array<{ path: string; workspaceId: string; created: boolean }>
+  defaultPath: string
+  warnings: string[]
+}
+
 const DEFAULT_LAUNCH_TIMEOUT_MS = 30_000
 const DEFAULT_POLL_INTERVAL_MS = 250
 /** 端口分配范围：避开系统端口与常见服务端口。 */
@@ -192,9 +264,25 @@ export class RemoteServerBootstrapper {
     // 这是「单主机多工作区复用」的常见情形（第二个工作区、休眠唤醒后重进），
     // 每次都跑 node 探测 + 插件同步纯属浪费，进度条也会莫名其妙地来回跳。
     // 显式同步插件（skipReuse）时不能走这条快路径，否则同步会被整个跳过。
+    let profileAndWorkspace: { profile?: ProfileSyncReport; workspace?: WorkspaceRegisterReport } | undefined
     if (this.options.skipReuse !== true) {
       const reused = await this.tryReuse(step)
-      if (reused !== undefined) return { ...reused, steps }
+      if (reused !== undefined) {
+        // 复用也要同步登录配置与工作区注册：同一台主机上新加的第二个工作区，
+        // 若不写进远端注册表，用户点开标签页时看不到它。注册表只在远端启动时读一次，
+        // 所以内容变了必须重启进程才生效 —— 这是唯一允许在快路径上重启的场景。
+        const applied = await this.applyProfileAndWorkspace(step)
+        profileAndWorkspace = {
+          ...(applied.profile === undefined ? {} : { profile: applied.profile }),
+          ...(applied.workspace === undefined ? {} : { workspace: applied.workspace })
+        }
+        if (!applied.restartNeeded) return { ...reused, steps, ...profileAndWorkspace }
+        // 只需要重启进程：安装阶段（node / dsh / 插件）全部跳过，直接进锁 + 拉起。
+        step('远端工作区注册表已更新，重启 dsh 使其生效…', 'launch')
+        await this.stop()
+        const relaunched = await this.withLock(async () => await this.reuseOrLaunch(step, steps))
+        return { ...relaunched, ...profileAndWorkspace }
+      }
     }
 
     await this.ensureRuntime(step)
@@ -216,8 +304,185 @@ export class RemoteServerBootstrapper {
       step('准备同步本地插件清单…', 'sync-plugins')
       plugins = await this.syncPlugins(step)
     }
+    // 登录 / 模型配置与工作区注册必须在拉起进程之前完成：
+    // 远端启动时读一次 `~/.dsh`（凭据、patch、注册表），晚写的要等下次重启才生效。
+    const applied = await this.applyProfileAndWorkspace(step)
     const launched = await this.withLock(async () => await this.reuseOrLaunch(step, steps))
-    return plugins === undefined ? launched : { ...launched, plugins }
+    return {
+      ...launched,
+      ...(plugins === undefined ? {} : { plugins }),
+      ...(applied.profile === undefined ? {} : { profile: applied.profile }),
+      ...(applied.workspace === undefined ? {} : { workspace: applied.workspace })
+    }
+  }
+
+  // ---------------------------------------------------------------- 登录配置与工作区注册
+
+  /**
+   * 同步登录 / 模型配置，并把本次远程目录注册进远端注册表。
+   *
+   * 三步都遵循「合并保留、不覆盖远端独有项」，任何一步失败只记 warning 不阻断启动
+   * （远端少了配置只是要用户手动登录一次，起不来才是大问题）。
+   *
+   * @returns `restartNeeded` 为 true 表示注册表内容变了，已在跑的进程必须重启才认。
+   */
+  private async applyProfileAndWorkspace(
+    step: (text: string, stage?: BootstrapStage) => void
+  ): Promise<{ profile?: ProfileSyncReport; workspace?: WorkspaceRegisterReport; restartNeeded: boolean }> {
+    let restartNeeded = false
+    let profile: ProfileSyncReport | undefined
+    if (this.options.profileSync !== undefined) {
+      this.stage = 'sync-profile'
+      profile = await this.syncProfile(step)
+    }
+    if (this.options.workspaceRegistration !== undefined) {
+      this.stage = 'register-workspace'
+      const result = await this.registerWorkspaces(step)
+      restartNeeded = result.changed
+      return {
+        ...(profile === undefined ? {} : { profile }),
+        workspace: result.report,
+        restartNeeded
+      }
+    }
+    return { ...(profile === undefined ? {} : { profile }), restartNeeded }
+  }
+
+  /**
+   * 同步本机登录凭据与模型配置。
+   *
+   * 凭据以原文合并写入远端 `.credentials.yaml`（本地优先，远端独有项保留）；
+   * 模型配置按 patch 条目的 `id` 合并进 `cordis.patch.yml`。
+   * **任何日志 / 报告里都不出现密钥值**，只出现凭据名。
+   */
+  private async syncProfile(step: (text: string, stage?: BootstrapStage) => void): Promise<ProfileSyncReport> {
+    const source = this.options.profileSync
+    const report: ProfileSyncReport = { credentials: [], patchIds: [], memoryFiles: 0, warnings: [] }
+    if (source === undefined) return report
+
+    // 1) 凭据
+    try {
+      const local = await source.credentials()
+      if (local.trim() === '') {
+        step('本机没有凭据库，跳过登录状态同步', 'sync-profile')
+      } else {
+        const remote = await this.options.shell.run(readFileCommand(REMOTE_CREDENTIALS_FILE), { timeoutMs: 15_000 })
+        const merged = mergeCredentials(local, ok(remote) ? remote.stdout : undefined)
+        const written = await this.options.shell.run(writeFileCommand(REMOTE_CREDENTIALS_FILE, merged), { timeoutMs: 20_000 })
+        if (!ok(written)) {
+          report.warnings.push('写入远端凭据库失败')
+          step('写入远端凭据库失败（可稍后重试）', 'sync-profile')
+        } else {
+          const summary = summarizeCredentials(local)
+          report.credentials = [...summary.refs, ...summary.records]
+          // 只报名字与条目数，绝不打印值。
+          step(
+            `已同步登录凭据（${summary.refs.length} 个 key，${summary.records.length} 条登录记录）`,
+            'sync-profile'
+          )
+        }
+      }
+    } catch (error) {
+      report.warnings.push(`凭据同步失败：${errorText(error)}`)
+      step(`凭据同步失败（已跳过）：${errorText(error)}`, 'sync-profile')
+    }
+
+    // 2) 模型配置（cordis.patch.yml）
+    try {
+      const local = await source.patch()
+      if (local.trim() === '') {
+        step('本机没有模型配置，跳过', 'sync-profile')
+      } else {
+        const remote = await this.options.shell.run(readFileCommand(REMOTE_PATCH_FILE), { timeoutMs: 15_000 })
+        const merged = mergePatchYaml(local, ok(remote) ? remote.stdout : undefined)
+        const written = await this.options.shell.run(writeFileCommand(REMOTE_PATCH_FILE, merged), { timeoutMs: 20_000 })
+        if (!ok(written)) {
+          report.warnings.push('写入远端模型配置失败')
+          step('写入远端模型配置失败（可稍后重试）', 'sync-profile')
+        } else {
+          report.patchIds = patchEntryIds(local)
+          step(`已同步模型配置（${report.patchIds.length} 个配置段）`, 'sync-profile')
+        }
+      }
+    } catch (error) {
+      report.warnings.push(`模型配置同步失败：${errorText(error)}`)
+      step(`模型配置同步失败（已跳过）：${errorText(error)}`, 'sync-profile')
+    }
+
+    // 3) 全局记忆（可选）
+    if (source.memory !== undefined) {
+      try {
+        const files = await source.memory()
+        for (const file of files) {
+          const remote = await this.options.shell.run(readFileCommand(file.path), { timeoutMs: 15_000 })
+          const content = mergeMemoryJson(file.content, ok(remote) ? remote.stdout : undefined)
+          const written = await this.options.shell.run(writeFileCommand(file.path, content), { timeoutMs: 20_000 })
+          if (!ok(written)) {
+            report.warnings.push(`写入远端记忆失败：${file.path}`)
+            continue
+          }
+          report.memoryFiles += 1
+        }
+        if (report.memoryFiles > 0) step(`已同步 ${report.memoryFiles} 份全局记忆`, 'sync-profile')
+      } catch (error) {
+        report.warnings.push(`记忆同步失败：${errorText(error)}`)
+      }
+    }
+    return report
+  }
+
+  /**
+   * 把本次远程目录写进远端工作区注册表并设为默认工作区。
+   *
+   * 这是「打开远端页面不再弹无法创建默认工作区」的落点：
+   * `initialized: true` + `workspaceIds` 含该目录 + `defaultWorkspaceId` 指向它。
+   */
+  private async registerWorkspaces(
+    step: (text: string, stage?: BootstrapStage) => void
+  ): Promise<{ report: WorkspaceRegisterReport; changed: boolean }> {
+    const target = this.options.workspaceRegistration
+    const report: WorkspaceRegisterReport = { registered: [], defaultPath: '', warnings: [] }
+    if (target === undefined || target.paths.length === 0) return { report, changed: false }
+    const paths = [...new Set(target.paths.map((item) => item.trim()).filter((item) => item !== ''))]
+    if (paths.length === 0) return { report, changed: false }
+    const defaultPath = paths.includes(target.defaultPath) ? target.defaultPath : (paths[0] as string)
+    report.defaultPath = defaultPath
+
+    let remoteText: string | undefined
+    try {
+      const read = await this.options.shell.run(readFileCommand(REMOTE_WORKSPACE_REGISTRY), { timeoutMs: 15_000 })
+      remoteText = ok(read) ? read.stdout : undefined
+    } catch (error) {
+      report.warnings.push(`读取远端工作区注册表失败：${errorText(error)}`)
+      remoteText = undefined
+    }
+
+    let text = remoteText
+    let changed = false
+    for (const remotePath of paths) {
+      const before = text
+      const registration = mergeWorkspaceRegistry(before, { path: remotePath })
+      text = registration.text
+      report.registered.push({ path: registration.path, workspaceId: registration.workspaceId, created: registration.created })
+      if (before !== registration.text) changed = true
+    }
+    // 循环里每注册一个都会把 defaultWorkspaceId 指向「刚注册的这个」，所以最后一个会赢。
+    // 再跑一次 defaultPath：记录已存在，只把默认指针拨回去（幂等）。
+    const finalPass = mergeWorkspaceRegistry(text, { path: defaultPath })
+    if (finalPass.text !== text) changed = true
+    text = finalPass.text
+    if (!changed) {
+      step(`远端已注册该工作区（${defaultPath}），无需重启`, 'register-workspace')
+      return { report, changed: false }
+    }
+    const written = await this.options.shell.run(writeFileCommand(REMOTE_WORKSPACE_REGISTRY, text ?? ''), { timeoutMs: 20_000 })
+    if (!ok(written)) {
+      report.warnings.push('写入远端工作区注册表失败')
+      step('写入远端工作区注册表失败（远端页面可能仍要求创建工作区）', 'register-workspace')
+      return { report, changed: false }
+    }
+    step(`已把 ${paths.length} 个目录注册到远端并设为默认工作区（${defaultPath}）`, 'register-workspace')
+    return { report, changed: true }
   }
 
   /**
