@@ -91,8 +91,10 @@ export const REMOTE_SERVER_ZH: Record<string, string> = {
   'add.prep.title': '正在准备远端环境',
   'add.prep.hint': '工作区已创建。首次连接需要在远端准备运行时、安装 dsh 与插件、拉起服务并建立隧道，通常需要一到几分钟。',
   'add.prep.doneHint': '远端 DSH Server 已就绪，可以直接在新标签页打开，或在左侧工作区列表里进入。',
+  'add.prep.offloadDoneHint': '远端工具节点已就绪，可直接在当前窗口的左侧工作区中使用。',
   'add.prep.background': '后台运行',
   'add.prep.open': '在新标签页打开',
+  'add.prep.enter': '进入工作区',
   'add.prep.waiting': '准备中…',
 
   // 「属性」弹窗
@@ -223,8 +225,10 @@ export const REMOTE_SERVER_EN: Record<string, string> = {
   'add.prep.hint':
     'The workspace is created. The first connection prepares the isolated runtime, installs dsh and plugins, starts the service and opens the tunnel — usually one to a few minutes.',
   'add.prep.doneHint': 'The remote DSH server is ready. Open it in a new tab, or enter it from the workspace list on the left.',
+  'add.prep.offloadDoneHint': 'The remote tool node is ready. Use it from the workspace list on the left in this window.',
   'add.prep.background': 'Run in background',
   'add.prep.open': 'Open in a new tab',
+  'add.prep.enter': 'Enter workspace',
   'add.prep.waiting': 'Preparing…',
 
   // "Properties" dialog

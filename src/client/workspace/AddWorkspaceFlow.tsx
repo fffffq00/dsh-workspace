@@ -37,6 +37,7 @@ import { isEmptyDirQuirk, isSystemDirName } from './browse-error.js'
 import type { SaveServerModeInput, WireConnectionMode } from '../../wire/remote-server.js'
 import type { RemoteServerStatusView } from '../../wire/remote-server.js'
 import { serverOptionInput, serverOptionVisibility } from './mode-options.js'
+import { prepCompletion } from './prep-completion.js'
 import { ServerProgress } from '../page/RemoteServerProgress.js'
 
 interface WorkspacesController {
@@ -259,7 +260,7 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
    * 引导可能几十秒（装 Node、装 dsh、同步插件、拉起进程），弹窗一关用户就再也看不到进度，
    * 只能自己摸到「远程工作区」页面去翻 —— 所以这里留在弹窗里直接把进度画出来。
    */
-  const [prep, setPrep] = useState<{ hostKey: string; localPath: string } | null>(null)
+  const [prep, setPrep] = useState<{ hostKey: string; localPath: string; mode: WireConnectionMode } | null>(null)
   const [prepStatus, setPrepStatus] = useState<RemoteServerStatusView | null>(null)
   /** 远程主机的连接状态：选中后首次列目录前为 connecting（SSH 握手可能要几秒），期间界面照常可操作。 */
   const [remotePhase, setRemotePhase] = useState<RemotePhase | null>(null)
@@ -591,7 +592,7 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
       // Server 模式：**不**关弹窗，切到「正在准备远端环境」并就地显示进度。
       // 引导立刻在宿主端点火（warm 不等结果），这里只轮询状态。
       if (mode !== 'agentless' && hostKey !== '') {
-        setPrep({ hostKey, localPath })
+        setPrep({ hostKey, localPath, mode })
         setPrepStatus(null)
         void api
           .call('remoteServer', { op: 'warm', hostKey })
@@ -667,12 +668,19 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
     }
   }, [api, source, mode, prep])
 
-  /** 关闭弹窗并继续：workspace 已经建好，引导在宿主端继续跑（全局状态条兜底显示）。 */
+  /**
+   * 关闭弹窗并继续：workspace 已经建好，引导在宿主端继续跑（全局状态条兜底显示）。
+   *
+   * `report('picked', localPath)` 会让宿主在当前窗口激活刚建好的工作区 —— 这正是
+   * tool-offload 的「进入工作区」。只有 full-proxy 才额外开新标签页访问远端 Web 页面。
+   */
   const finishPrep = (openRemote: boolean): void => {
     if (prep === null) return
-    const url = prepStatus?.phase === 'ready' ? prepStatus.url : undefined
+    const completion = prepCompletion(prep.mode, prepStatus?.phase === 'ready', prepStatus?.url !== undefined)
+    const shouldOpen = openRemote && completion.primaryAction === 'open-remote'
+    const url = shouldOpen ? prepStatus?.url : undefined
     report('picked', prep.localPath)
-    if (openRemote && url !== undefined) window.open(url, '_blank', 'noopener,noreferrer')
+    if (url !== undefined) window.open(url, '_blank', 'noopener,noreferrer')
   }
 
   if (!visible) return null
@@ -803,11 +811,11 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
   const localActive = (p: string): boolean => source.kind === 'local' && path !== undefined && path.toLowerCase() === p.toLowerCase()
 
   // 「正在准备远端环境」：工作区已建好，这里只等远端引导 + 隧道。
-  // 100% 之前两个按钮都可点（后台运行随时可用），就绪后才出现「在新标签页打开」。
+  // 完成态按子模式分流：full-proxy 才开新标签页；tool-offload 只进入本地工作区。
   if (prep !== null) {
     const phase = prepStatus?.phase ?? 'bootstrapping'
     const ready = phase === 'ready'
-    const url = prepStatus?.url
+    const completion = prepCompletion(prep.mode, ready, prepStatus?.url !== undefined)
     return (
       <Modal
         open
@@ -826,15 +834,19 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
               <Button variant="outline" onClick={() => finishPrep(false)}>
                 {t('add.prep.background')}
               </Button>
-              <Button variant="primary" disabled={!ready || url === undefined} onClick={() => finishPrep(true)}>
-                {ready ? t('add.prep.open') : t('add.prep.waiting')}
+              <Button
+                variant="primary"
+                disabled={completion.primaryDisabled}
+                onClick={() => finishPrep(completion.primaryAction === 'open-remote')}
+              >
+                {t(completion.primaryLabelKey)}
               </Button>
             </div>
           </div>
         }
       >
         <div className="dshws-prep-body">
-          <div className="dshws-prep-hint">{ready ? t('add.prep.doneHint') : t('add.prep.hint')}</div>
+          <div className="dshws-prep-hint">{t(completion.hintKey)}</div>
           <ServerProgress
             t={t}
             status={prepStatus ?? { phase: 'bootstrapping', progress: 0, stage: 'check-env' }}
