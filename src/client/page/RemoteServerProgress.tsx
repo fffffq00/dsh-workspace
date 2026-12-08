@@ -44,6 +44,8 @@ export interface ServerProgressProps {
   status: ProgressLike
   /** 紧凑模式（卡片内联）。 */
   compact?: boolean
+  /** 已就绪时也画（创建弹窗要在 100% 时给出「在新标签页打开」）。 */
+  showReady?: boolean
   onRetry?(): void
 }
 
@@ -51,11 +53,17 @@ export interface ServerProgressProps {
 export function ServerProgress(props: ServerProgressProps) {
   const { t, status } = props
   const failed = status.phase === 'error'
-  const percent = Math.max(0, Math.min(100, status.progress ?? (failed ? 100 : 0)))
+  const ready = status.phase === 'ready'
+  const percent = Math.max(0, Math.min(100, status.progress ?? (failed ? 100 : ready ? 100 : 0)))
   const stage = failed ? (status.errorStage ?? status.stage) : status.stage
   const detail = status.detail ?? status.step
   return (
-    <div className="dshws-rs-progress" data-failed={failed} data-compact={props.compact === true}>
+    <div
+      className="dshws-rs-progress"
+      data-failed={failed}
+      data-ready={ready && !failed}
+      data-compact={props.compact === true}
+    >
       <div className="dshws-rs-progress-head">
         <span className="dshws-rs-progress-title">
           {failed ? t('rs.progress.failed', { stage: stageLabel(t, stage) }) : stageLabel(t, stage)}

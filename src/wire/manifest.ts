@@ -241,7 +241,9 @@ function remoteServerSchema() {
     z.object({ op: z.literal('status') }).strict(),
     z.object({ op: z.literal('action'), action: z.enum(['ensure', 'restart', 'logs', 'sync-plugins', 'disconnect']), hostKey }).strict(),
     /** 修改某个远程工作区的连接模式（不改路径，只改 serverMode）。 */
-    z.object({ op: z.literal('configure'), localPath: z.string().min(1).max(4096), serverMode: serverMode.nullable() }).strict()
+    z.object({ op: z.literal('configure'), localPath: z.string().min(1).max(4096), serverMode: serverMode.nullable() }).strict(),
+    /** 后台开始引导（不等待结果）：创建弹窗确认后立即调用，进度靠 status 轮询。 */
+    z.object({ op: z.literal('warm'), hostKey }).strict()
   ])
 }
 

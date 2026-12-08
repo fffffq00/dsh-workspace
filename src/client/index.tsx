@@ -11,7 +11,8 @@ import { WorkspacePage } from './page/WorkspacePage.js'
 import { AddWorkspaceFlow } from './workspace/AddWorkspaceFlow.js'
 import { registerRemoteSidebar } from './sidebar/register.js'
 import { onTakeoverChange } from './workspace/takeover.js'
-import { readAwaiting, requestSection } from './page/update-flag.js'
+import { readAwaiting, requestSection, requestSectionNow } from './page/update-flag.js'
+import { GlobalServerStatus } from './page/GlobalServerStatus.js'
 import { closeBridgeDrawer, holdSlotHead, shieldAddWorkspaceClicks, type SlotsPeek } from './workspace/bridge-compat.js'
 import { loadSidebarPrefs } from './sidebar-prefs.js'
 import { installAppearance } from './appearance.js'
@@ -112,6 +113,29 @@ export function apply(ctx: ClientContext): void {
         inject: face
       },
       WorkspacePage as never
+    )
+  )
+
+  // 全局远端 Server 状态条（shell.overlay 是 list 插槽，可与 H5 外壳共存）。
+  // 只在「不在远程工作区页面」且「有 Server 工作区正在初始化 / 重连 / 出错」时显示，
+  // 保证用户点了「后台运行」去聊模型时也能看到进度与失败原因。
+  ctx.slots.inject('shell.overlay', () =>
+    ctx.slots.register(
+      {
+        name: 'shell.overlay',
+        id: 'dsh-workspace-remote-status',
+        locale: NS,
+        inject: () => ({
+          t,
+          api,
+          onDetails: () => {
+            const layout = ctx.get('layout') as { selectPanel?: (id: string | null) => void } | undefined
+            layout?.selectPanel?.(PANEL_ID)
+            requestSectionNow('remote')
+          }
+        })
+      },
+      GlobalServerStatus as never
     )
   )
 

@@ -65,6 +65,19 @@ export const REMOTE_SERVER_ZH: Record<string, string> = {
   'rs.banner.error': '远端 DSH Server 启动失败：{message}',
   'rs.banner.action': '查看详情',
 
+  // 全局状态条（不在远程工作区页面时）
+  'rs.global.busy': '{host} 的远端 DSH Server 正在准备',
+  'rs.global.error': '{host} 的远端 DSH Server 出错：{message}',
+  'rs.global.dismiss': '暂时隐藏',
+
+  // 「添加工作区」里的「正在准备远端环境」步骤
+  'add.prep.title': '正在准备远端环境',
+  'add.prep.hint': '工作区已创建。首次连接需要在远端准备运行时、安装 dsh 与插件、拉起服务并建立隧道，通常需要一到几分钟。',
+  'add.prep.doneHint': '远端 DSH Server 已就绪，可以直接在新标签页打开，或在左侧工作区列表里进入。',
+  'add.prep.background': '后台运行',
+  'add.prep.open': '在新标签页打开',
+  'add.prep.waiting': '准备中…',
+
   // 「属性」弹窗
   'props.title': '工作区属性',
   'props.close': '关闭',
@@ -164,6 +177,20 @@ export const REMOTE_SERVER_EN: Record<string, string> = {
   'rs.banner.busy': 'Preparing the remote DSH server: {stage} ({percent}%)',
   'rs.banner.error': 'The remote DSH server failed to start: {message}',
   'rs.banner.action': 'Details',
+
+  // Global status strip (outside the remote workspaces page)
+  'rs.global.busy': 'The remote DSH server for {host} is being prepared',
+  'rs.global.error': 'The remote DSH server for {host} failed: {message}',
+  'rs.global.dismiss': 'Hide for now',
+
+  // "Preparing the remote environment" step in the add-workspace dialog
+  'add.prep.title': 'Preparing the remote environment',
+  'add.prep.hint':
+    'The workspace is created. The first connection prepares the isolated runtime, installs dsh and plugins, starts the service and opens the tunnel — usually one to a few minutes.',
+  'add.prep.doneHint': 'The remote DSH server is ready. Open it in a new tab, or enter it from the workspace list on the left.',
+  'add.prep.background': 'Run in background',
+  'add.prep.open': 'Open in a new tab',
+  'add.prep.waiting': 'Preparing…',
 
   // "Properties" dialog
   'props.title': 'Workspace properties',

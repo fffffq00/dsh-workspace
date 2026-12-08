@@ -189,7 +189,7 @@ export interface MethodIO {
    */
   createRemoteWorkspace: [
     { hostId: string; remotePath: string; title: string; serverMode?: SaveServerModeInput },
-    { localPath: string; title: string }
+    { localPath: string; title: string; hostKey: string }
   ]
   /** 全部远程工作区（侧边栏据此判断某个会话是不是远程工作区）。 */
   remoteWorkspaces: [Record<string, never>, { workspaces: RemoteWorkspaceView[] }]
@@ -314,6 +314,11 @@ export type RemoteServerInput =
   | { op: 'status' }
   | { op: 'action'; action: RemoteServerAction; hostKey: string }
   | { op: 'configure'; localPath: string; serverMode: SaveServerModeInput | null }
+  /**
+   * 不等待结果地开始引导（「添加工作区」弹窗确认后立刻调用）。
+   * 返回时引导已经在后台跑，前端靠 status 轮询看进度；不阻塞创建流程。
+   */
+  | { op: 'warm'; hostKey: string }
 
 /** 远端 Server 模式的输出。 */
 export interface RemoteServerOutput {

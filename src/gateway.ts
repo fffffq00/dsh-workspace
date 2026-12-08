@@ -1165,6 +1165,16 @@ export class WorkspaceGateway extends RemoteService {
       if (input.op === 'status') {
         return { statuses: svc.statuses().map(toStatusView(svc)) }
       }
+      if (input.op === 'warm') {
+        // 只负责「点火」，不等结果：引导可能几十秒，弹窗要立刻切到进度视图。
+        // 失败不抛给调用方 —— 状态会变成 error，前端轮询时自然看到原因与日志尾部。
+        svc.refreshBindings()
+        const started = svc.statuses().map(toStatusView(svc))
+        void svc.action(input.hostKey, 'ensure').catch((error: unknown) => {
+          this.rt.log.warn('', 'remote-server', `远端 Server 后台引导失败：${error instanceof Error ? error.message : String(error)}`)
+        })
+        return { statuses: started }
+      }
       const result = await svc.action(input.hostKey, input.action)
       return {
         statuses: svc.statuses().map(toStatusView(svc)),
@@ -1264,7 +1274,9 @@ export class WorkspaceGateway extends RemoteService {
       })
       const mapped = roots.execPath === remotePath ? '' : `，SSH 路径 ${roots.execPath}`
       this.rt.log.info(hostId, 'workspace', `已创建远程工作区「${binding.title}」→ ${remotePath}${mapped}（本地占位 ${binding.localPath}）`)
-      return { localPath: binding.localPath, title: binding.title }
+      // hostKey 一并返回：创建弹窗要立刻用它开始引导并在弹窗内显示进度，
+      // 否则前端只能等「远端工作区」页面的轮询，用户会以为创建失败（弹窗已关、什么也没发生）。
+      return { localPath: binding.localPath, title: binding.title, hostKey: this.rt.remoteServer?.hostKey(hostId) ?? '' }
     })
   }
 

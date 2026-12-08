@@ -60,3 +60,37 @@ export function takeRequestedSection(): string | null {
   requestedSection = null
   return s
 }
+
+/**
+ * 「请打开某个分区」的实时订阅。
+ *
+ * requestSection 只在页面挂载时被消费一次（给代码重载后的跳转用）；
+ * 而全局状态条的「查看详情」是在页面**已经挂着**的时候点的，必须走订阅才能切过去。
+ * 两套机制共用同一次 requestSection 调用：挂载时用 take，挂载后靠这个监听。
+ */
+type SectionListener = (section: string) => void
+const sectionListeners = new Set<SectionListener>()
+
+export function onSectionRequest(listener: SectionListener): () => void {
+  sectionListeners.add(listener)
+  return () => {
+    sectionListeners.delete(listener)
+  }
+}
+
+/** 记下目标分区并通知已挂载的页面（没有订阅者时等同 requestSection，留给下次挂载消费）。 */
+export function requestSectionNow(section: string): void {
+  if (sectionListeners.size === 0) {
+    // 页面还没挂载：存起来，等它挂载时 take 一次。
+    requestSection(section)
+    return
+  }
+  // 页面已挂载：直接通知，并且不要留下待消费值 —— 否则下次重新挂载会莫名其妙跳到这个分区。
+  for (const listener of [...sectionListeners]) {
+    try {
+      listener(section)
+    } catch {
+      /* 单个监听失败不影响其它 */
+    }
+  }
+}

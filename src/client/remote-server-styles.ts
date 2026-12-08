@@ -95,6 +95,51 @@ export const REMOTE_SERVER_CSS = `
   background: var(--dsw-alias-bg-secondary); border-radius: 6px; white-space: pre-wrap; word-break: break-all;
 }
 .dshws-rs-progress-actions { display: flex; gap: 8px; }
+/* 就绪：填充条变绿、停止流动，给「可以点了」的视觉信号。 */
+.dshws-rs-progress[data-ready='true'] .dshws-rs-progress-fill {
+  background: var(--dsw-alias-status-success, #3fb950);
+  animation: none;
+}
+
+/* ---------------------------------------------------------------- 创建弹窗的「准备远端环境」步骤 */
+
+.dshws-prep-body { display: flex; flex-direction: column; gap: 12px; padding: 8px 2px; min-height: 120px; }
+.dshws-prep-hint { font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
+.dshws-prep .dshws-pk-footer { align-items: center; }
+.dshws-prep .dshws-pk-footer-left { min-width: 0; overflow: hidden; }
+
+/* ---------------------------------------------------------------- 全局状态条（shell.overlay） */
+
+/*
+ * shell.overlay 是 absolute inset:0 的层，子元素默认 pointer-events:auto。
+ * 这里只占顶部中间一条，其余区域仍可点击（层本身 pointer-events:none）。
+ */
+.dshws-global-rs {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+  z-index: 40; display: flex; align-items: flex-start; gap: 12px;
+  width: min(720px, calc(100vw - 32px));
+  padding: 10px 12px; box-sizing: border-box;
+  background: var(--dsw-alias-bg-elevated, var(--dsw-alias-bg-base));
+  border: 1px solid var(--dsw-alias-border-secondary);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+  font-size: 13px;
+}
+.dshws-global-rs[data-tone='error'] { border-color: var(--dsw-alias-status-error, #f85149); }
+.dshws-global-rs-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.dshws-global-rs-head { display: flex; align-items: flex-start; gap: 8px; }
+.dshws-global-rs-title { flex: 1; min-width: 0; font-weight: 600; }
+.dshws-global-rs[data-tone='error'] .dshws-global-rs-title { color: var(--dsw-alias-status-error, #f85149); }
+.dshws-global-rs-close {
+  flex-shrink: 0; border: none; background: transparent; cursor: pointer; line-height: 1;
+  padding: 0 2px; font-size: 16px; color: var(--dsw-alias-label-tertiary);
+}
+.dshws-global-rs-close:hover { color: var(--dsw-alias-label-primary); }
+.dshws-global-rs-actions { flex-shrink: 0; }
+/* 移动端：避开顶部 AppBar，宽度铺满。 */
+@media (max-width: 640px) {
+  .dshws-global-rs { top: 8px; width: calc(100vw - 16px); padding: 8px 10px; }
+}
 
 /* ---------------------------------------------------------------- 「属性」弹窗 */
 

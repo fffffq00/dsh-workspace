@@ -16,7 +16,8 @@ import { HostList, type TestState } from './HostList.js'
 import { LogPanel } from './LogPanel.js'
 import { TerminalsPane } from './TerminalsPane.js'
 import { DialogProvider, useDialogs } from './dialogs.js'
-import { takeRequestedSection } from './update-flag.js'
+import { takeRequestedSection, onSectionRequest } from './update-flag.js'
+import { markPanelMounted } from './panel-presence.js'
 import { FilesPane } from './FilesPane.js'
 import { SettingsPane } from './SettingsPane.js'
 import { SidebarPane } from './SidebarPane.js'
@@ -69,8 +70,14 @@ function WorkspacePageInner(props: WorkspacePageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // 本页是否正显示：全局远端状态条据此避让（页面自己顶部已有进度条）。
+  useEffect(() => markPanelMounted(), [])
+
   // 插件代码被宿主重载（例如刚装完新版本）后，入口会请求直接打开某个分区（见 update-flag.ts）。
   const [section, setSection] = useState<Section>(() => (takeRequestedSection() as Section | null) ?? 'hosts')
+
+  // 全局状态条的「查看详情」：本页可能已经挂着，必须靠订阅切分区（挂载时的 takeRequestedSection 只跑一次）。
+  useEffect(() => onSectionRequest((next) => setSection(next as Section)), [])
   const [activeTerminal, setActiveTerminal] = useState<string | null>(null)
   const [opening, setOpening] = useState<string | null>(null)
   const [filesHost, setFilesHost] = useState<string | null>(null)

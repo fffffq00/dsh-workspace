@@ -35,6 +35,8 @@ import {
 import { isBrowseUnavailable, nativePicker } from './native-picker.js'
 import { isEmptyDirQuirk, isSystemDirName } from './browse-error.js'
 import type { SaveServerModeInput, WireConnectionMode } from '../../wire/remote-server.js'
+import type { RemoteServerStatusView } from '../../wire/remote-server.js'
+import { ServerProgress } from '../page/RemoteServerProgress.js'
 
 interface WorkspacesController {
   create(input: { path: string }): Promise<{ workspaceId: string; title: string }>
@@ -240,6 +242,13 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
   const [mkdirRequest, setMkdirRequest] = useState(0)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /**
+   * Server 模式创建成功后的「正在准备远端环境」阶段。
+   * 引导可能几十秒（装 Node、装 dsh、同步插件、拉起进程），弹窗一关用户就再也看不到进度，
+   * 只能自己摸到「远程工作区」页面去翻 —— 所以这里留在弹窗里直接把进度画出来。
+   */
+  const [prep, setPrep] = useState<{ hostKey: string; localPath: string } | null>(null)
+  const [prepStatus, setPrepStatus] = useState<RemoteServerStatusView | null>(null)
   /** 远程主机的连接状态：选中后首次列目录前为 connecting（SSH 握手可能要几秒），期间界面照常可操作。 */
   const [remotePhase, setRemotePhase] = useState<RemotePhase | null>(null)
   /** 宿主只提供 native 选择器（不能浏览本机目录）：本机目录改由插件宿主端列出。 */
@@ -298,6 +307,8 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
     setTitle('')
     setTitleTouched(false)
     setMkdirRequest(0)
+    setPrep(null)
+    setPrepStatus(null)
     const remembered = localStorage.getItem(SOURCE_KEY) === 'remote' ? localStorage.getItem(HOST_KEY) : null
     setSource(remembered !== null && remembered !== '' ? { kind: 'remote', hostId: remembered } : { kind: 'local' })
     setRemotePhase(remembered !== null && remembered !== '' ? { hostId: remembered, phase: 'connecting' } : null)
@@ -531,16 +542,17 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
     setError(null)
     try {
       let localPath = target
+      let hostKey = ''
       if (source.kind === 'remote') {
-        localPath = (
-          await api.call('createRemoteWorkspace', {
-            hostId: source.hostId,
-            remotePath: target,
-            title: wanted || lastSegment(target) || 'root',
-            // 只在选了 Server 模式时带上；agentless 完全不传，请求体与旧版本一致。
-            ...(mode === 'agentless' ? {} : { serverMode: serverModeInput() })
-          })
-        ).localPath
+        const created = await api.call('createRemoteWorkspace', {
+          hostId: source.hostId,
+          remotePath: target,
+          title: wanted || lastSegment(target) || 'root',
+          // 只在选了 Server 模式时带上；agentless 完全不传，请求体与旧版本一致。
+          ...(mode === 'agentless' ? {} : { serverMode: serverModeInput() })
+        })
+        localPath = created.localPath
+        hostKey = created.hostKey
       }
       const controller = props.workspaces()
       if (controller !== undefined && wanted !== '') {
@@ -551,12 +563,65 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
           })
         }
       }
+      // Server 模式：**不**关弹窗，切到「正在准备远端环境」并就地显示进度。
+      // 引导立刻在宿主端点火（warm 不等结果），这里只轮询状态。
+      if (mode !== 'agentless' && hostKey !== '') {
+        setPrep({ hostKey, localPath })
+        setPrepStatus(null)
+        void api
+          .call('remoteServer', { op: 'warm', hostKey })
+          .then((r) => {
+            const hit = r.statuses.find((s) => s.hostKey === hostKey)
+            if (hit !== undefined) setPrepStatus(hit)
+          })
+          .catch((err: unknown) => {
+            // warm 只是点火失败，改成把错误显示在进度区里，用户仍可「后台运行」。
+            console.warn('[dsh-workspace] 远端 Server 引导启动失败：', err)
+            setError(messageOf(err))
+          })
+        return
+      }
       report('picked', localPath)
     } catch (err) {
       if (!onRemoteError(err)) setError(messageOf(err))
     } finally {
       setWorking(false)
     }
+  }
+
+  /** 「准备远端环境」阶段：轮询该主机状态直到就绪或失败（失败也停，避免空转）。 */
+  useEffect(() => {
+    if (prep === null) return
+    let alive = true
+    let timer: ReturnType<typeof setInterval> | undefined
+    const load = async (): Promise<void> => {
+      try {
+        const r = await api.call('remoteServer', { op: 'status' })
+        if (!alive) return
+        const hit = r.statuses.find((s) => s.hostKey === prep.hostKey) ?? null
+        setPrepStatus(hit)
+        if (hit !== null && (hit.phase === 'ready' || hit.phase === 'error') && timer !== undefined) {
+          clearInterval(timer)
+          timer = undefined
+        }
+      } catch {
+        // 宿主未装配远端服务：停在当前状态，不打扰用户。
+      }
+    }
+    void load()
+    timer = setInterval(() => void load(), 1000)
+    return () => {
+      alive = false
+      if (timer !== undefined) clearInterval(timer)
+    }
+  }, [prep, api])
+
+  /** 关闭弹窗并继续：workspace 已经建好，引导在宿主端继续跑（全局状态条兜底显示）。 */
+  const finishPrep = (openRemote: boolean): void => {
+    if (prep === null) return
+    const url = prepStatus?.phase === 'ready' ? prepStatus.url : undefined
+    report('picked', prep.localPath)
+    if (openRemote && url !== undefined) window.open(url, '_blank', 'noopener,noreferrer')
   }
 
   if (!visible) return null
@@ -683,6 +748,51 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
   const remoteOpen = folded.remote !== true
 
   const localActive = (p: string): boolean => source.kind === 'local' && path !== undefined && path.toLowerCase() === p.toLowerCase()
+
+  // 「正在准备远端环境」：工作区已建好，这里只等远端引导 + 隧道。
+  // 100% 之前两个按钮都可点（后台运行随时可用），就绪后才出现「在新标签页打开」。
+  if (prep !== null) {
+    const phase = prepStatus?.phase ?? 'bootstrapping'
+    const ready = phase === 'ready'
+    const url = prepStatus?.url
+    return (
+      <Modal
+        open
+        onClose={() => finishPrep(false)}
+        title={t('add.prep.title')}
+        closeLabel={t('common.close')}
+        className="dshws-picker dshws-prep"
+        footer={
+          <div className="dshws-pk-footer">
+            <div className="dshws-pk-footer-left">
+              <span className="dshws-pk-rail-note dshws-mono" title={prep.hostKey}>
+                {prep.hostKey}
+              </span>
+            </div>
+            <div className="dshws-dialog-actions">
+              <Button variant="outline" onClick={() => finishPrep(false)}>
+                {t('add.prep.background')}
+              </Button>
+              <Button variant="primary" disabled={!ready || url === undefined} onClick={() => finishPrep(true)}>
+                {ready ? t('add.prep.open') : t('add.prep.waiting')}
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        <div className="dshws-prep-body">
+          <div className="dshws-prep-hint">{ready ? t('add.prep.doneHint') : t('add.prep.hint')}</div>
+          <ServerProgress
+            t={t}
+            status={prepStatus ?? { phase: 'bootstrapping', progress: 0, stage: 'check-env' }}
+            {...(phase === 'error'
+              ? { onRetry: () => void api.call('remoteServer', { op: 'action', action: 'ensure', hostKey: prep.hostKey }).then((r) => setPrepStatus(r.statuses.find((s) => s.hostKey === prep.hostKey) ?? null)).catch(() => undefined) }
+              : {})}
+          />
+        </div>
+      </Modal>
+    )
+  }
 
   return (
     <Modal

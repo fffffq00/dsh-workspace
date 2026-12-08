@@ -599,6 +599,72 @@ describe('添加工作区（createRemoteWorkspace / setTakeover）', () => {
     const result = await gw.remoteServer({ op: 'status' })
     expect(result.statuses).toEqual([])
   })
+
+  it('远端 Server 模式：createRemoteWorkspace 返回 hostKey（创建弹窗据此就地显示引导进度）', async () => {
+    const saved = await gw.saveHost(host({ auth: { kind: 'agent' }, port: 32093, hostname: '10.7.30.150' }))
+    rt.files.statPath = async () => ({ type: 'dir', size: 0, mtimeMs: 0 })
+    rt.pool.acquire = async () => {
+      throw new Error('offline')
+    }
+    const created = await gw.createRemoteWorkspace({
+      hostId: saved.id,
+      remotePath: '/root/workspace/dexhand_rl',
+      title: 'dexhand_rl',
+      serverMode: { enabled: true, submode: 'full-proxy' }
+    })
+    // 测试环境没装配远端服务：hostKey 退化为空串（前端据此跳过「准备远端环境」步骤）。
+    expect(created.hostKey).toBe('')
+    expect(created.localPath).toContain('dexhand_rl')
+  })
+
+  it('远端 Server 模式：warm 只点火不等结果，未装配服务时返回空状态表', async () => {
+    const result = await gw.remoteServer({ op: 'warm', hostKey: 'root@10.7.30.150:32093' })
+    expect(result.statuses).toEqual([])
+    // 输入校验：warm 必须带非空 hostKey。
+    const d = HOST_MANIFEST.invocations.find((x) => x.method === 'remoteServer') as {
+      parameters: Array<{ codec: { schema: { parse(v: unknown): unknown } } }>
+    }
+    const schema = d.parameters[0]?.codec.schema
+    expect(() => schema?.parse({ op: 'warm', hostKey: '' })).toThrow()
+    expect(() => schema?.parse({ op: 'warm', hostKey: 'root@h:22' })).not.toThrow()
+  })
+
+  it('远端 Server 模式：warm 立刻返回（不阻塞弹窗），引导在后台继续；createRemoteWorkspace 带上真实 hostKey', async () => {
+    const saved = await gw.saveHost(host({ auth: { kind: 'agent' }, port: 32093, hostname: '10.7.30.150' }))
+    rt.files.statPath = async () => ({ type: 'dir', size: 0, mtimeMs: 0 })
+    rt.pool.acquire = async () => {
+      throw new Error('offline')
+    }
+    // 用假门面代替真实服务：action('ensure') 永不完成，验证 warm 不会等它。
+    const calls: string[] = []
+    const fake = {
+      hostKey: () => 'root@10.7.30.150:32093',
+      bindingsFor: () => [],
+      refreshBindings: () => undefined,
+      statuses: () => [],
+      action: (hostKey: string, action: string) => {
+        calls.push(`${hostKey}:${action}`)
+        return new Promise(() => undefined)
+      }
+    }
+    const before = rt.remoteServer
+    rt.remoteServer = fake as never
+    try {
+      const created = await gw.createRemoteWorkspace({
+        hostId: saved.id,
+        remotePath: '/root/workspace/dexhand_rl',
+        title: 'dexhand_rl',
+        serverMode: { enabled: true, submode: 'full-proxy' }
+      })
+      expect(created.hostKey).toBe('root@10.7.30.150:32093')
+      // 关键：warm 在 action 永远不 resolve 的情况下也必须返回。
+      const result = await gw.remoteServer({ op: 'warm', hostKey: 'root@10.7.30.150:32093' })
+      expect(result.statuses).toEqual([])
+      expect(calls).toEqual(['root@10.7.30.150:32093:ensure'])
+    } finally {
+      rt.remoteServer = before
+    }
+  })
   it('presentedFile：交付卡片里的远程文件 → 远程路径；本机文件 / 非远程会话 / 无效事件 → null', async () => {
     const saved = await gw.saveHost(host({ auth: { kind: 'agent' } }))
     rt.files.statPath = async () => ({ type: 'dir', size: 0, mtimeMs: 0 })
