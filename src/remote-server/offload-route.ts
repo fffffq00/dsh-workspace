@@ -49,6 +49,55 @@ function sameToken(a: string, b: string): boolean {
   return diff === 0
 }
 
+/**
+ * 校验并规范化调用方传来的 cwd。
+ *
+ * 只接受绝对 POSIX 路径：相对路径会被插件按**远端守护进程的 cwd** 解析，等于没传；
+ * 带 `host:` 前缀的写法（本地展示用）必须在这里剥掉，否则远端会把它当成目录名。
+ * @returns 规范化后的绝对路径，或 undefined（调用方没给 / 给的不合法）。
+ */
+export function normalizeRemoteCwd(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  let text = value.trim()
+  if (text === '') return undefined
+  // 剥掉 `user@host:/path` 或 `host:/path` 形式的主机前缀（本地 UI 有时这么显示）。
+  const prefixed = /^[^/\s]+:\/{1,2}(.*)$/.exec(text)
+  if (prefixed !== null && !/^[a-zA-Z]:[\\/]/.test(text)) text = `/${prefixed[1] ?? ''}`
+  if (!text.startsWith('/')) return undefined
+  if (text.includes('\0')) return undefined
+  // 折叠 `//`、`..`、末尾斜杠（纯字符串处理，绝不碰本地 fs）。
+  const segments: string[] = []
+  for (const segment of text.split('/')) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') {
+      segments.pop()
+      continue
+    }
+    segments.push(segment)
+  }
+  return `/${segments.join('/')}`
+}
+
+/**
+ * 构造交给远端插件工具的执行上下文。
+ *
+ * 为什么三处都填：不同插件读不同的字段 ——
+ *   - dsh-code-index: `exec.agent?.session?.header?.cwd ?? exec.session?.header?.cwd ?? exec.cwd`
+ *   - dsh-code-graph: 参数里的 `repo_path`，缺省时同样按会话 cwd 推断
+ * 只填 `exec.cwd` 对读 `session.header.cwd` 的插件无效，所以三处给同一个值。
+ * 其余字段保持最小：插件只用到 cwd 与 signal，凭空造 session 对象反而会引发类型误判。
+ */
+export function remoteExec(cwd: unknown, signal: AbortSignal): Record<string, unknown> {
+  const dir = normalizeRemoteCwd(cwd)
+  if (dir === undefined) return { signal }
+  return {
+    signal,
+    cwd: dir,
+    session: { header: { cwd: dir } },
+    agent: { session: { header: { cwd: dir } } }
+  }
+}
+
 function tokenOf(req: IncomingMessage): string | undefined {
   const auth = req.headers.authorization
   if (typeof auth === 'string' && auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim()
@@ -146,9 +195,9 @@ export function createOffloadHandler(deps: OffloadRouteDeps): (req: IncomingMess
       } catch (error) {
         return json(res, 413, { error: { message: error instanceof Error ? error.message : '请求体读取失败' } })
       }
-      let parsed: { name?: unknown; args?: unknown }
+      let parsed: { name?: unknown; args?: unknown; cwd?: unknown }
       try {
-        parsed = JSON.parse(body) as { name?: unknown; args?: unknown }
+        parsed = JSON.parse(body) as { name?: unknown; args?: unknown; cwd?: unknown }
       } catch {
         return json(res, 400, { error: { message: '请求体不是合法 JSON' } })
       }
@@ -168,7 +217,7 @@ export function createOffloadHandler(deps: OffloadRouteDeps): (req: IncomingMess
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), callTimeoutMs)
       try {
-        const value = await definition.execute(parsed.args, { signal: controller.signal })
+        const value = await definition.execute(parsed.args, remoteExec(parsed.cwd, controller.signal))
         return json(res, 200, { value })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)

@@ -22,7 +22,7 @@ import {
   type RemoteToolSchema,
   type ToolRegistryLike
 } from './offload.js'
-import { OFFLOAD_ROUTE_PREFIX, createOffloadHandler, projectSchema } from './offload-route.js'
+import { OFFLOAD_ROUTE_PREFIX, createOffloadHandler, normalizeRemoteCwd, projectSchema } from './offload-route.js'
 
 const target = { remotePort: 23456, token: 'secret-token' }
 
@@ -181,7 +181,7 @@ describe('工具 Schema 发现与转发（tool-offload）', () => {
         return () => undefined
       }
     }
-    const calls: Array<{ name: string; args: unknown }> = []
+    const calls: Array<{ name: string; args: unknown; cwd?: string }> = []
     const dispose = registerOffloadTools({
       registry,
       transport: {
@@ -200,7 +200,7 @@ describe('工具 Schema 发现与转发（tool-offload）', () => {
     const value = await registered[0]?.execute({ query: 'x' }, { signal: new AbortController().signal })
     expect(value).toEqual({ name: 'code_context', echo: { query: 'x' } })
     expect(calls).toEqual([{ name: 'code_context', args: { query: 'x' } }])
-    dispose()
+    dispose.dispose()
   })
 
   it('已取消的调用直接拒绝，不发请求', async () => {
@@ -380,5 +380,259 @@ describe('远端 offload 端点', () => {
       })
     ).toEqual({ name: 'code_context', description: 'd', parameters: { type: 'object' }, output: { type: 'object' } })
     expect(projectSchema({ description: 'no name' })).toBeUndefined()
+  })
+
+  it('call 把 cwd 注入到 exec 的三处位置（不同插件读不同字段）', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const tools = {
+      definitions: () => [
+        {
+          name: 'code_context',
+          description: 'd',
+          parameters: { type: 'object' },
+          execute: async (_args: unknown, exec: Record<string, unknown>) => {
+            seen.push(exec)
+            return { ok: true }
+          }
+        }
+      ],
+      schemas: () => [],
+      get: () => undefined
+    }
+    await withServer(createOffloadHandler({ token: 'tok', tools: () => tools }), async (port) => {
+      const res = await fetch(`http://127.0.0.1:${port}${OFFLOAD_ROUTE_PREFIX}/call`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok' },
+        body: JSON.stringify({ name: 'code_context', args: {}, cwd: '/root/test' })
+      })
+      expect(res.status).toBe(200)
+    })
+    const exec = seen[0] as {
+      cwd?: string
+      session?: { header?: { cwd?: string } }
+      agent?: { session?: { header?: { cwd?: string } } }
+    }
+    // dsh-code-index 读 agent.session.header.cwd ?? session.header.cwd ?? cwd
+    expect(exec.agent?.session?.header?.cwd).toBe('/root/test')
+    expect(exec.session?.header?.cwd).toBe('/root/test')
+    expect(exec.cwd).toBe('/root/test')
+  })
+
+  it('call 不带 cwd 时不伪造 session（避免插件误判上下文）', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const tools = {
+      definitions: () => [
+        {
+          name: 'codegraph',
+          description: 'd',
+          parameters: { type: 'object' },
+          execute: async (_args: unknown, exec: Record<string, unknown>) => {
+            seen.push(exec)
+            return null
+          }
+        }
+      ],
+      schemas: () => [],
+      get: () => undefined
+    }
+    await withServer(createOffloadHandler({ token: 'tok', tools: () => tools }), async (port) => {
+      await fetch(`http://127.0.0.1:${port}${OFFLOAD_ROUTE_PREFIX}/call`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok' },
+        body: JSON.stringify({ name: 'codegraph', args: {} })
+      })
+    })
+    expect(seen[0]?.cwd).toBeUndefined()
+    expect(seen[0]?.session).toBeUndefined()
+    expect(seen[0]?.agent).toBeUndefined()
+  })
+})
+
+describe('cwd 规范化（远端只接受纯 POSIX 绝对路径）', () => {
+  it('剥离主机前缀', () => {
+    expect(normalizeRemoteCwd('server3:/root/test')).toBe('/root/test')
+    expect(normalizeRemoteCwd('root@10.7.30.150:32093:/root/test')).toBe('/root/test')
+    expect(normalizeRemoteCwd('root@10.7.30.150:/root/test')).toBe('/root/test')
+  })
+
+  it('折叠重复斜杠、. 与 ..，去掉末尾斜杠', () => {
+    expect(normalizeRemoteCwd('/root//test/')).toBe('/root/test')
+    expect(normalizeRemoteCwd('/root/./test')).toBe('/root/test')
+    expect(normalizeRemoteCwd('/root/a/../test')).toBe('/root/test')
+    expect(normalizeRemoteCwd('/')).toBe('/')
+  })
+
+  it('拒绝相对路径、空值与 Windows 盘符', () => {
+    expect(normalizeRemoteCwd('root/test')).toBeUndefined()
+    expect(normalizeRemoteCwd('')).toBeUndefined()
+    expect(normalizeRemoteCwd('   ')).toBeUndefined()
+    expect(normalizeRemoteCwd(undefined)).toBeUndefined()
+    expect(normalizeRemoteCwd(42)).toBeUndefined()
+    // 盘符路径不是 POSIX，不能被当成「主机前缀」剥成 /test
+    expect(normalizeRemoteCwd('C:/Users/x')).toBeUndefined()
+    expect(normalizeRemoteCwd('C:\\Users\\x')).toBeUndefined()
+  })
+
+  it('拒绝含 NUL 的路径', () => {
+    expect(normalizeRemoteCwd('/root/\0test')).toBeUndefined()
+  })
+})
+
+describe('工具桥接的注册与清理', () => {
+  const schemas: RemoteToolSchema[] = [
+    { name: 'code_context', description: '结构化上下文', parameters: { type: 'object' } },
+    { name: 'codegraph', description: '代码图', parameters: { type: 'object' } },
+    { name: 'read', description: '底座', parameters: { type: 'object' } }
+  ]
+
+  function makeRegistry() {
+    const live = new Map<string, () => void>()
+    const registered: string[] = []
+    return {
+      registered,
+      live,
+      registry: {
+        register(definition: { name: string }) {
+          registered.push(definition.name)
+          live.set(definition.name, () => {
+            live.delete(definition.name)
+          })
+          return () => {
+            live.delete(definition.name)
+          }
+        }
+      } satisfies ToolRegistryLike
+    }
+  }
+
+  it('给了 schemas 时同步注册，首轮对话即可用', () => {
+    const { registry, registered, live } = makeRegistry()
+    const registration = registerOffloadTools({
+      registry,
+      schemas,
+      transport: {
+        async list() {
+          throw new Error('不该再拉一次清单')
+        },
+        async call() {
+          return null
+        }
+      }
+    })
+    // 同步可见：不需要等任何微任务
+    expect(registered).toEqual(['code_context', 'codegraph'])
+    expect(registration.names).toEqual(['code_context', 'codegraph'])
+    expect(live.size).toBe(2)
+    registration.dispose()
+    expect(live.size).toBe(0)
+  })
+
+  it('dispose 之后不再注册（异步路径竞态）', async () => {
+    const { registry, registered, live } = makeRegistry()
+    const registration = registerOffloadTools({
+      registry,
+      transport: {
+        async list() {
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          return schemas
+        },
+        async call() {
+          return null
+        }
+      }
+    })
+    registration.dispose()
+    await registration.ready
+    expect(registered).toEqual([])
+    expect(live.size).toBe(0)
+  })
+
+  it('dispose 幂等，重复调用不抛错', () => {
+    const { registry } = makeRegistry()
+    const registration = registerOffloadTools({
+      registry,
+      schemas,
+      transport: {
+        async list() {
+          return schemas
+        },
+        async call() {
+          return null
+        }
+      }
+    })
+    registration.dispose()
+    expect(() => registration.dispose()).not.toThrow()
+  })
+
+  it('每次调用都用最新的 cwd（函数形式，跟随绑定更新）', async () => {
+    const definitions: Array<{ name: string; execute: (a: unknown, e: { signal: AbortSignal }) => Promise<unknown> }> = []
+    const registry: ToolRegistryLike = {
+      register(definition) {
+        definitions.push(definition as never)
+        return () => undefined
+      }
+    }
+    const calls: Array<{ name: string; cwd?: string }> = []
+    let current = '/root/old'
+    const registration = registerOffloadTools({
+      registry,
+      schemas,
+      cwd: () => current,
+      transport: {
+        async list() {
+          return schemas
+        },
+        async call(name, _args, cwd) {
+          calls.push({ name, cwd })
+          return null
+        }
+      }
+    })
+    await definitions[0]?.execute({}, { signal: new AbortController().signal })
+    // 绑定在会话期间可能更新（exec 根探测完成后才确定），下一次调用必须用新值。
+    current = '/root/new'
+    await definitions[0]?.execute({}, { signal: new AbortController().signal })
+    expect(calls).toEqual([
+      { name: 'code_context', cwd: '/root/old' },
+      { name: 'code_context', cwd: '/root/new' }
+    ])
+    registration.dispose()
+  })
+
+  it('ready 解析为最终接管的工具名（异步路径）', async () => {
+    const { registry } = makeRegistry()
+    const registration = registerOffloadTools({
+      registry,
+      transport: {
+        async list() {
+          return schemas
+        },
+        async call() {
+          return null
+        }
+      }
+    })
+    expect(await registration.ready).toEqual(['code_context', 'codegraph'])
+  })
+
+  it('拉清单失败时 ready 解析为空数组，不抛错', async () => {
+    const { registry, registered } = makeRegistry()
+    const logs: string[] = []
+    const registration = registerOffloadTools({
+      registry,
+      transport: {
+        async list() {
+          throw new Error('隧道断了')
+        },
+        async call() {
+          return null
+        }
+      },
+      log: (message) => logs.push(message)
+    })
+    expect(await registration.ready).toEqual([])
+    expect(registered).toEqual([])
+    expect(logs.some((line) => line.includes('拉取远端工具清单失败'))).toBe(true)
   })
 })

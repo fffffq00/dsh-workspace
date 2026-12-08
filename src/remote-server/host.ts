@@ -14,7 +14,7 @@ import { createSshShell, ok, readFileCommand, type RemoteShell } from './shell.j
 import { dialerFromConnection, type TunnelDialer } from './tunnel-manager.js'
 import { RemoteServerService, type ServerStatus } from './service.js'
 import type { PluginSyncReport } from './bootstrapper.js'
-import { hostKeyOf, type RemoteServerConfig } from './config.js'
+import { hostKeyOf, shouldRegisterWorkspace, shouldSyncProfile, type RemoteServerConfig } from './config.js'
 import { collectPluginPackages, createPluginSyncSource, readWebProfile, SELF_PACKAGE } from './plugin-sync.js'
 import { createProfileSyncSource } from './profile-sync.js'
 import type { ProfileSyncSource, WorkspaceRegistrationTarget } from './bootstrapper.js'
@@ -132,12 +132,11 @@ export class RemoteServerHost {
   /**
    * 登录 / 模型配置同步来源。
    *
-   * 开关跟着 `autoSyncProfile`（缺省 = 开）：新装的远端没有凭据时一定弹「开始使用」，
-   * 所以默认同步，只有用户显式关掉才跳过。
+   * 开关判定集中在 `shouldSyncProfile`（config.ts）：tool-offload 永不同步。
    */
   private profileSyncFor(hostId: string): ProfileSyncSource | undefined {
     const config = this.configOfHost(hostId)
-    if (config === undefined || config.autoSyncProfile === false) return undefined
+    if (config === undefined || !shouldSyncProfile(config)) return undefined
     return createProfileSyncSource()
   }
 
@@ -147,10 +146,12 @@ export class RemoteServerHost {
    * 一次把整台机器的目录都写进远端注册表：远端侧边栏列出全部工作区，用户在标签页里
    * 直接切换，不必每换一个目录就重新引导一遍。默认工作区取「当前最早创建的那个」
    * （稳定顺序，避免每次 ensure 都换默认、页面跟着跳）。
+   *
+   * 开关判定集中在 `shouldRegisterWorkspace`（config.ts）：tool-offload 不注册。
    */
   private workspaceRegistrationFor(hostId: string): WorkspaceRegistrationTarget | undefined {
     const config = this.configOfHost(hostId)
-    if (config === undefined || config.autoRegisterWorkspace === false) return undefined
+    if (config === undefined || !shouldRegisterWorkspace(config)) return undefined
     let hostKey: string
     try {
       hostKey = this.hostKey(hostId)

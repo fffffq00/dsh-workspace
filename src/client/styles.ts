@@ -703,7 +703,20 @@ export const CSS = `
 
 /* 添加工作区弹窗：左侧位置栏（本机快捷目录 / 盘符 / 远程主机）+ 右侧目录浏览。内部一律 min-width: 0，避免长路径撑出弹窗 */
 .dshws-picker.dshws-picker { width: min(880px, 100%); max-height: 100%; gap: 16px; }
-.dshws-pk { display: grid; grid-template-columns: 208px minmax(0, 1fr); height: min(400px, calc(100dvh - 330px)); min-height: 240px;
+/*
+ * 固定头部 + 正文滚动 + 固定底栏。
+ * 宿主的 .dialog 是 flex column + overflow: hidden，.body 本身不滚动，所以选项一多
+ * （模式下拉 + 4 组勾选说明 + 代理 + 高级选项）就会被直接裁掉。这里把内容区变成
+ * 唯一的滚动容器：头（标题）与底栏（按钮）留在原地，只有中间滚动。
+ */
+.dshws-picker-content.dshws-picker-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+/* 兜底：宿主若改了 contentClassName 的挂载位置，正文本身也要能滚。 */
+.dshws-picker .dshws-picker-body { display: flex; flex-direction: column; min-height: 0; }
+/*
+ * 文件浏览器高度：用 clamp 而不是 calc —— 矮窗口下 calc(100dvh - 330px) 会算出 200px 以下，
+ * 目录列表被压成一条缝。220px 是「还能看清三行目录」的下限。
+ */
+.dshws-pk { display: grid; grid-template-columns: 208px minmax(0, 1fr); height: clamp(220px, calc(100dvh - 330px), 400px);
   border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; overflow: hidden; }
 .dshws-pk-rail { display: flex; flex-direction: column; gap: 1px; padding: 8px 6px; overflow-y: auto; min-width: 0;
   background: var(--dsw-alias-bg-layer-1); border-right: 1px solid var(--dsw-alias-border-l2); }

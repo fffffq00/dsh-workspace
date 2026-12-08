@@ -39,7 +39,7 @@ import { InstructionsMirror, mountInstructionsMirror } from './workspace/instruc
 import { RemoteServerHost } from './remote-server/host.js'
 import { REMOTE_PROXY_PREFIX, createRemoteProxyHandler, createRemoteUpgradeHandler } from './remote-server/proxy.js'
 import { OFFLOAD_ROUTE_PREFIX, createOffloadHandler, type ToolsFace } from './remote-server/offload-route.js'
-import { createHttpTransport, registerOffloadTools } from './remote-server/offload.js'
+import { createHttpTransport, registerOffloadTools, type RemoteToolSchema } from './remote-server/offload.js'
 import type { RemoteBinding } from './workspace/bindings.js'
 
 export const name = 'dsh-workspace'
@@ -278,6 +278,13 @@ export function apply(ctx: Context, config: PluginConfig): void {
   const keepLocalFiles = (hostId: string): boolean => runtime.vault.getHost(hostId)?.allowLocalFiles === true
   /** 当前实际保留着本机 shell 的 Agent：提示词据此说明（随主机配置变化即时增删）。 */
   const localShellAgents = new WeakSet<object>()
+  /**
+   * hostKey → 远端工具清单缓存。
+   *
+   * 引导通常已在用户打开工作区之前完成；缓存命中时 `mountOffloadTools` 能**同步**注册，
+   * 于是「打开工作区后立刻发第一条消息」也不会漏掉远端工具。
+   */
+  const offloadSchemas = new Map<string, RemoteToolSchema[]>()
   ctx.effect(
     () =>
       mountAgentTools(ctx, {
@@ -296,7 +303,7 @@ export function apply(ctx: Context, config: PluginConfig): void {
         localShellAgents,
         // tool-offload：远端实例注册的 code_context / codegraph 等工具接管到本地会话。
         // 非 tool-offload 绑定直接返回 undefined（零影响）；失败只降级成日志。
-        offloadTools: (binding, _agent, registry) => mountOffloadTools(runtime, remoteServer, binding, registry)
+        offloadTools: (binding, _agent, registry) => mountOffloadTools(runtime, remoteServer, binding, registry, offloadSchemas)
       }),
     'dsh-workspace: agent tools'
   )
@@ -367,12 +374,16 @@ function mountRemotePrompt(ctx: Context, runtime: WorkspaceRuntime, localShellAg
  *
  * 只对 binding.server.submode === 'tool-offload' 生效；其它模式返回 undefined。
  * 远端还没就绪时先 ensure（懒加载：进入会话即连接），失败只记日志 —— 底座工具照常可用。
+ *
+ * 工具清单按 hostKey 缓存（`schemaCache`）：引导通常已经跑完，命中缓存就**同步**注册，
+ * 用户打开工作区后立刻发的第一条消息也能看到远端工具。缓存未命中才走异步拉取。
  */
 function mountOffloadTools(
   runtime: WorkspaceRuntime,
   remoteServer: RemoteServerHost | undefined,
   binding: RemoteBinding,
-  registry: { register(definition: unknown): () => void; get?(name: string, scope?: unknown): unknown }
+  registry: { register(definition: unknown): () => void; get?(name: string, scope?: unknown): unknown },
+  schemaCache: Map<string, RemoteToolSchema[]>
 ): { names: string[]; dispose(): void } | undefined {
   if (remoteServer === undefined) return undefined
   if (binding.server === undefined || !binding.server.enabled) return undefined
@@ -390,8 +401,38 @@ function mountOffloadTools(
     })
     return undefined
   }
+  // 远端工具看到的目录必须是「远端真实目录」：execPath 已由路径探测确定，
+  // 未登记时退回 remotePath。两者都是纯 POSIX 路径，远端侧还会再规范化一次。
+  const remoteDir = (): string => binding.execPath ?? binding.remotePath
   let disposed = false
   let inner: (() => void) | undefined
+  const cached = schemaCache.get(hostKey)
+  if (cached !== undefined && cached.length > 0) {
+    // 快路径：清单已知，同步注册 —— 首轮对话立即能调用远端工具。
+    try {
+      const registration = registerOffloadTools({
+        transport: createHttpTransport({ localPort: remoteServer.peek(hostKey).localPort ?? 0, token: remoteServer.peek(hostKey).offloadToken ?? '' }),
+        registry: registry as never,
+        schemas: cached,
+        cwd: remoteDir,
+        log: (message, detail) => {
+          if (detail === undefined) runtime.log.info(binding.hostId, 'remote-server', message)
+          else runtime.log.warn(binding.hostId, 'remote-server', message, detail)
+        }
+      })
+      inner = registration.dispose
+      return {
+        names: registration.names,
+        dispose() {
+          disposed = true
+          inner?.()
+          inner = undefined
+        }
+      }
+    } catch (error) {
+      runtime.log.warn(binding.hostId, 'remote-server', `缓存清单注册远端工具失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   void (async () => {
     const status = await remoteServer.ensure(hostKey)
     if (disposed || status.localPort === undefined) return
@@ -401,14 +442,25 @@ function mountOffloadTools(
       return
     }
     const transport = createHttpTransport({ localPort: status.localPort, token })
-    inner = registerOffloadTools({
+    const registration = registerOffloadTools({
       transport,
       registry: registry as never,
+      cwd: remoteDir,
       log: (message, detail) => {
         if (detail === undefined) runtime.log.info(binding.hostId, 'remote-server', message)
         else runtime.log.warn(binding.hostId, 'remote-server', message, detail)
       }
     })
+    inner = registration.dispose
+    // 拉到的清单留给同主机后续会话复用（引导已完成，下一次进入就能同步注册）。
+    const names = await registration.ready
+    if (names.length > 0 && !disposed) {
+      try {
+        schemaCache.set(hostKey, await transport.list())
+      } catch {
+        /* 缓存只是优化，失败不影响本次会话 */
+      }
+    }
   })().catch((error: unknown) => {
     runtime.log.warn(binding.hostId, 'remote-server', `远端工具接管失败：${error instanceof Error ? error.message : String(error)}`)
   })

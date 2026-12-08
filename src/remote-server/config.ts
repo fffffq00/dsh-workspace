@@ -79,6 +79,34 @@ export const AGENTLESS_CONFIG: Readonly<RemoteServerConfig> = Object.freeze({
   submode: 'full-proxy'
 })
 
+// ---------------------------------------------------------------- 同步开关判定
+
+/**
+ * 该配置是否需要把本机登录凭据与模型配置同步到远端。
+ *
+ * 只有 full-proxy 需要：它把整个 Web 会话转发过去，用户会在远端页面看到「开始使用」。
+ * **tool-offload 永不同步** —— 该子模式不打开远端页面（对话与模型请求都在本地），
+ * 远端只跑插件工具、走 `/_dshws_tools/*` 的 Bearer 令牌，用不到浏览器登录态；
+ * 把本机密钥推到内网 GPU 节点只会扩大泄露面。
+ */
+export function shouldSyncProfile(config: RemoteServerConfig): boolean {
+  if (config.enabled !== true) return false
+  if (config.submode === 'tool-offload') return false
+  return config.autoSyncProfile !== false
+}
+
+/**
+ * 该配置是否需要把远程目录注册进远端工作区列表。
+ *
+ * 同样只对 full-proxy 有意义：tool-offload 下用户从不看远端工作区列表，
+ * 写进去只会在远端 `~/.dsh` 里留一堆用不到的记录。
+ */
+export function shouldRegisterWorkspace(config: RemoteServerConfig): boolean {
+  if (config.enabled !== true) return false
+  if (config.submode === 'tool-offload') return false
+  return config.autoRegisterWorkspace !== false
+}
+
 function str(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()

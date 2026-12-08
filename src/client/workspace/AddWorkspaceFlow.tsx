@@ -36,6 +36,7 @@ import { isBrowseUnavailable, nativePicker } from './native-picker.js'
 import { isEmptyDirQuirk, isSystemDirName } from './browse-error.js'
 import type { SaveServerModeInput, WireConnectionMode } from '../../wire/remote-server.js'
 import type { RemoteServerStatusView } from '../../wire/remote-server.js'
+import { serverOptionInput, serverOptionVisibility } from './mode-options.js'
 import { ServerProgress } from '../page/RemoteServerProgress.js'
 
 interface WorkspacesController {
@@ -531,26 +532,29 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
    * 改名失败（名称已被别的工作区占用）不阻断创建：保留目录名作为标题并提示。
    */
   /** 组装 serverMode 输入（只在非 agentless 时调用）。 */
-  const serverModeInput = (): SaveServerModeInput => ({
-    enabled: true,
-    submode: mode === 'tool-offload' ? 'tool-offload' : 'full-proxy',
-    autoSyncPlugins: syncPlugins,
-    autoSyncProfile: syncProfile,
-    autoRegisterWorkspace: registerWorkspace,
-    ...(syncMemory ? { syncMemory: true } : {}),
-    ...(proxy.trim() === '' ? {} : { proxy: proxy.trim() }),
-    ...(installCommand.trim() === '' ? {} : { installCommand: installCommand.trim() }),
-    ...(sourceKind === 'tarball'
-      ? { workspaceSource: { kind: 'tarball' as const } }
-      : sourceValue.trim() === ''
-        ? {}
-        : {
-            workspaceSource:
-              sourceKind === 'git'
-                ? { kind: 'git' as const, url: sourceValue.trim() }
-                : { kind: 'npm' as const, spec: sourceValue.trim() }
-          })
-  })
+  const serverModeInput = (): SaveServerModeInput => {
+    const flags = serverOptionInput(mode, { syncPlugins, syncProfile, registerWorkspace, syncMemory })
+    return {
+      enabled: true,
+      submode: mode === 'tool-offload' ? 'tool-offload' : 'full-proxy',
+      autoSyncPlugins: flags.autoSyncPlugins,
+      autoSyncProfile: flags.autoSyncProfile,
+      autoRegisterWorkspace: flags.autoRegisterWorkspace,
+      ...(flags.syncMemory ? { syncMemory: true } : {}),
+      ...(proxy.trim() === '' ? {} : { proxy: proxy.trim() }),
+      ...(installCommand.trim() === '' ? {} : { installCommand: installCommand.trim() }),
+      ...(sourceKind === 'tarball'
+        ? { workspaceSource: { kind: 'tarball' as const } }
+        : sourceValue.trim() === ''
+          ? {}
+          : {
+              workspaceSource:
+                sourceKind === 'git'
+                  ? { kind: 'git' as const, url: sourceValue.trim() }
+                  : { kind: 'npm' as const, spec: sourceValue.trim() }
+            })
+    }
+  }
   const submit = async (): Promise<void> => {
     const target = chosenPath()
     if (target === undefined || working) return
@@ -679,6 +683,8 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
   const hasNative = nativePicker(ui) !== undefined
   // 列出过家目录后才知道；两视角一致（绝大多数主机）时为 '' 不提示。
   const execPrefix = source.kind === 'remote' ? prefixKnown.get(source.hostId) : undefined
+  /** Server 专属选项的显隐（规则见 mode-options.ts；agentless 时整块隐藏）。 */
+  const serverOptions = serverOptionVisibility(mode)
 
   const renderBrowser = (): ReactNode => {
     if (source.kind === 'local') {
@@ -848,6 +854,7 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
       title={t('add.title')}
       closeLabel={t('common.close')}
       className="dshws-picker"
+      contentClassName="dshws-picker-content"
       footer={
         <div className="dshws-pk-footer">
           <div className="dshws-pk-footer-left">
@@ -987,32 +994,41 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
                   ? t('rs.mode.hint.fullProxy')
                   : t('rs.mode.hint.toolOffload')}
             </div>
-            {mode !== 'agentless' ? (
+            {serverOptions.installOptions ? (
               <>
                 <label className="dshws-check">
                   <input type="checkbox" checked={syncPlugins} onChange={(e) => setSyncPlugins(e.target.checked)} />
                   {t('rs.syncPlugins')}
                 </label>
                 <div className="dshws-pk-rail-note">{t('rs.syncPlugins.hint')}</div>
-                <label className="dshws-check">
-                  <input type="checkbox" checked={syncProfile} onChange={(e) => setSyncProfile(e.target.checked)} />
-                  {t('rs.syncProfile')}
-                </label>
-                <div className="dshws-pk-rail-note">{t('rs.syncProfile.hint')}</div>
-                <label className="dshws-check">
-                  <input
-                    type="checkbox"
-                    checked={registerWorkspace}
-                    onChange={(e) => setRegisterWorkspace(e.target.checked)}
-                  />
-                  {t('rs.registerWorkspace')}
-                </label>
-                <div className="dshws-pk-rail-note">{t('rs.registerWorkspace.hint')}</div>
-                <label className="dshws-check">
-                  <input type="checkbox" checked={syncMemory} onChange={(e) => setSyncMemory(e.target.checked)} />
-                  {t('rs.syncMemory')}
-                </label>
-                <div className="dshws-pk-rail-note">{t('rs.syncMemory.hint')}</div>
+                {/*
+                  只有 full-proxy 才需要这两项：它把整个 Web 会话转发到远端，用户会在远端页面
+                  看到「开始使用」与「无法创建默认工作区」。tool-offload 下对话和模型请求都在本地，
+                  远端只跑插件工具（Bearer 令牌鉴权），同步凭据 / 注册工作区纯属把密钥面扩散到内网节点。
+                */}
+                {serverOptions.syncProfile ? (
+                  <>
+                    <label className="dshws-check">
+                      <input type="checkbox" checked={syncProfile} onChange={(e) => setSyncProfile(e.target.checked)} />
+                      {t('rs.syncProfile')}
+                    </label>
+                    <div className="dshws-pk-rail-note">{t('rs.syncProfile.hint')}</div>
+                    <label className="dshws-check">
+                      <input
+                        type="checkbox"
+                        checked={registerWorkspace}
+                        onChange={(e) => setRegisterWorkspace(e.target.checked)}
+                      />
+                      {t('rs.registerWorkspace')}
+                    </label>
+                    <div className="dshws-pk-rail-note">{t('rs.registerWorkspace.hint')}</div>
+                    <label className="dshws-check">
+                      <input type="checkbox" checked={syncMemory} onChange={(e) => setSyncMemory(e.target.checked)} />
+                      {t('rs.syncMemory')}
+                    </label>
+                    <div className="dshws-pk-rail-note">{t('rs.syncMemory.hint')}</div>
+                  </>
+                ) : null}
                 <label className="dshws-add-row">
                   <span>{t('rs.proxy.install')}</span>
                   <input

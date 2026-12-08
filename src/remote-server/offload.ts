@@ -8,11 +8,16 @@
  *
  * 协议（远端本插件在 offload 角色下注册，见 offload-route.ts）：
  *   GET  /_dshws_tools/list  → { tools: [{ name, description, parameters, output? }] }
- *   POST /_dshws_tools/call  → { name, args } → { value } | { error: { message, code? } }
+ *   POST /_dshws_tools/call  → { name, args, cwd? } → { value } | { error: { message, code? } }
  * 两者都要求 `Authorization: Bearer <offloadToken>`，令牌由引导器生成并注入远端进程环境。
  *
  * 本地侧把这些 Schema 注册成同名工具，execute 时经隧道转发 —— 模型看到的
  * schema 与远端完全一致（同一个工具、同一份参数），只是执行地点在远端。
+ *
+ * 为什么 `call` 必须带 cwd：远端插件（dsh-code-index 的 resolveRoot、dsh-code-graph 的
+ * repo_path 缺省推断）读的是 `exec.agent.session.header.cwd` / `exec.session.header.cwd` /
+ * `exec.cwd`，三者都没有时落到远端守护进程的 `process.cwd()`（通常是 `$HOME`），
+ * 于是「工具调通了，但扫描的是错的仓库」。这里把本地工作区的远端路径显式传过去。
  */
 import http from 'node:http'
 
@@ -28,7 +33,12 @@ export interface RemoteToolSchema {
 /** 拉取 / 调用的传输层（测试可替换）。 */
 export interface OffloadTransport {
   list(): Promise<RemoteToolSchema[]>
-  call(name: string, args: unknown): Promise<unknown>
+  /**
+   * 转发一次工具调用。
+   * @param cwd 远端工作区目录（纯 POSIX 绝对路径）。远端据此推断仓库根，
+   *            不传则插件会退回守护进程的 cwd —— 那几乎总是错的。
+   */
+  call(name: string, args: unknown, cwd?: string): Promise<unknown>
 }
 
 export interface OffloadClientOptions {
@@ -111,13 +121,13 @@ export function createHttpTransport(options: OffloadClientOptions): OffloadTrans
       if (!Array.isArray(parsed.tools)) throw new OffloadError('远端工具清单格式不正确', 'OFFLOAD_BAD_PAYLOAD')
       return parsed.tools.filter(isSchema)
     },
-    async call(name, args) {
+    async call(name, args, cwd) {
       const res = await request(
         options.localPort,
         'POST',
         '/_dshws_tools/call',
         options.token,
-        { name, args },
+        { name, args, ...(cwd === undefined || cwd === '' ? {} : { cwd }) },
         callTimeoutMs
       )
       let parsed: unknown
@@ -166,8 +176,28 @@ export interface OffloadRegistrationOptions {
   allow?: readonly string[]
   /** 排除清单（优先级高于 allow）。 */
   deny?: readonly string[]
-  /** 本地是否已经存在同名工具（存在时覆盖注册，实现「屏蔽本地同名插件」）。 */
+  /**
+   * 远端工作区目录（纯 POSIX 绝对路径），每次调用转发时带上。
+   * 可以是函数：绑定在会话期间可能被更新（exec 根探测完成后才确定）。
+   */
+  cwd?: string | (() => string | undefined)
+  /**
+   * 已缓存的远端工具清单。给出时**同步**注册，不再等一次网络往返 ——
+   * 用户打开工作区后立刻发第一条消息时，模型必须已经能看到这些工具。
+   * 未给出时退回异步 `list()`（首轮可能拿不到，见 `ready`）。
+   */
+  schemas?: readonly RemoteToolSchema[]
   log?(message: string, detail?: string): void
+}
+
+/** `registerOffloadTools` 的返回值：既有同步可用的卸载器，也有就绪信号。 */
+export interface OffloadRegistration {
+  /** 同步已知的工具名（`schemas` 命中时立即有值，否则为空数组）。 */
+  names: string[]
+  /** 解析出最终接管的工具名；失败时为已接管的部分。 */
+  ready: Promise<string[]>
+  /** 卸载全部注册（幂等）。 */
+  dispose(): void
 }
 
 /**
@@ -205,23 +235,30 @@ export function selectOffloadTools(
 }
 
 /**
- * 注册远端工具。返回 disposer（卸载时撤销全部注册）。
+ * 注册远端工具。返回 { names, ready, dispose }。
  *
  * 注意 output.render：远端工具的输出是任意 JSON，这里统一渲染成文本块；
  * 远端若给了 output schema，本地仍用通用的文本渲染（不同插件 render 是纯函数，
  * 无法跨进程复用），保证结果一定能被模型读到。
+ *
+ * 两种注册路径：
+ *   - 给了 `schemas`：同步注册（首轮对话就能用上远端工具）。
+ *   - 没给：异步 `list()`，`ready` 解析为最终工具名；首轮可能漏，但不会更糟。
  */
-export function registerOffloadTools(options: OffloadRegistrationOptions): () => void {
+export function registerOffloadTools(options: OffloadRegistrationOptions): OffloadRegistration {
   const { transport, registry } = options
   const disposers: Array<() => void> = []
+  const names: string[] = []
   let disposed = false
-  const register = async (): Promise<void> => {
-    const schemas = await transport.list()
+
+  /** 把选中的 schema 注册成本地同名工具，返回实际注册成功的名字。 */
+  const mount = (schemas: readonly RemoteToolSchema[]): string[] => {
     const selected = selectOffloadTools(schemas, {
       ...(options.allow === undefined ? {} : { allow: options.allow }),
       ...(options.deny === undefined ? {} : { deny: options.deny })
     })
-    if (disposed) return
+    if (disposed) return []
+    const mounted: string[] = []
     for (const schema of selected) {
       try {
         disposers.push(
@@ -235,29 +272,65 @@ export function registerOffloadTools(options: OffloadRegistrationOptions): () =>
             },
             execute: async (args: unknown, exec: { signal: AbortSignal }) => {
               if (exec.signal.aborted) throw new Error('已取消')
-              return await transport.call(schema.name, args)
+              const cwd = typeof options.cwd === 'function' ? options.cwd() : options.cwd
+              return await transport.call(schema.name, args, cwd)
             }
           })
         )
+        mounted.push(schema.name)
+        names.push(schema.name)
       } catch (error) {
         options.log?.(`注册远端工具 ${schema.name} 失败（已跳过）`, error instanceof Error ? error.message : String(error))
       }
     }
-    options.log?.(`已接管 ${selected.length} 个远端工具：${selected.map((s) => s.name).join(', ')}`)
+    options.log?.(`已接管 ${mounted.length} 个远端工具：${mounted.join(', ')}`)
+    return mounted
   }
-  void register().catch((error: unknown) => {
-    options.log?.('拉取远端工具清单失败，本会话继续使用本地工具', error instanceof Error ? error.message : String(error))
-  })
-  return () => {
-    disposed = true
-    for (const dispose of disposers.reverse()) {
-      try {
-        dispose()
-      } catch {
-        /* 作用域已随 Agent 释放 */
+
+  if (options.schemas !== undefined) {
+    // 快路径：清单已缓存，同步注册完再返回，调用方立刻就能拿到 names。
+    const mounted = mount(options.schemas)
+    return {
+      names: mounted,
+      ready: Promise.resolve(mounted),
+      dispose() {
+        disposed = true
+        for (const dispose of disposers.reverse()) {
+          try {
+            dispose()
+          } catch {
+            /* 作用域已随 Agent 释放 */
+          }
+        }
+        disposers.length = 0
       }
     }
-    disposers.length = 0
+  }
+
+  const ready = (async (): Promise<string[]> => {
+    try {
+      const schemas = await transport.list()
+      return mount(schemas)
+    } catch (error) {
+      options.log?.('拉取远端工具清单失败，本会话继续使用本地工具', error instanceof Error ? error.message : String(error))
+      return []
+    }
+  })()
+
+  return {
+    names,
+    ready,
+    dispose() {
+      disposed = true
+      for (const dispose of disposers.reverse()) {
+        try {
+          dispose()
+        } catch {
+          /* 作用域已随 Agent 释放 */
+        }
+      }
+      disposers.length = 0
+    }
   }
 }
 

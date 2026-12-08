@@ -1,0 +1,101 @@
+/*
+ * @Description: serverMode 配置归一化与同步开关判定的测试
+ * @Author: YangHeng
+ * @FilePath: /dsh-workspace/src/remote-server/config.test.ts
+ */
+import { describe, expect, it } from 'vitest'
+import {
+  DEFAULT_SERVER_CONFIG,
+  hostKeyOf,
+  looksLikeWindowsPath,
+  normalizeServerConfig,
+  shouldRegisterWorkspace,
+  shouldSyncProfile,
+  type RemoteServerConfig
+} from './config.js'
+
+describe('同步开关判定', () => {
+  const base: RemoteServerConfig = { enabled: true, submode: 'full-proxy' }
+
+  it('full-proxy 缺省两项都同步', () => {
+    expect(shouldSyncProfile(base)).toBe(true)
+    expect(shouldRegisterWorkspace(base)).toBe(true)
+  })
+
+  it('tool-offload 永不把凭据 / 工作区推到远端', () => {
+    const offload: RemoteServerConfig = { ...base, submode: 'tool-offload' }
+    expect(shouldSyncProfile(offload)).toBe(false)
+    expect(shouldRegisterWorkspace(offload)).toBe(false)
+    // 即使显式写了 true 也不生效（子模式优先级更高）
+    expect(shouldSyncProfile({ ...offload, autoSyncProfile: true })).toBe(false)
+    expect(shouldRegisterWorkspace({ ...offload, autoRegisterWorkspace: true })).toBe(false)
+  })
+
+  it('用户显式关闭时不���步', () => {
+    expect(shouldSyncProfile({ ...base, autoSyncProfile: false })).toBe(false)
+    expect(shouldRegisterWorkspace({ ...base, autoRegisterWorkspace: false })).toBe(false)
+  })
+
+  it('未启用的配置不做任何同步', () => {
+    const disabled: RemoteServerConfig = { enabled: false, submode: 'full-proxy' }
+    expect(shouldSyncProfile(disabled)).toBe(false)
+    expect(shouldRegisterWorkspace(disabled)).toBe(false)
+  })
+
+  it('默认配置与判定一致', () => {
+    const config = { ...DEFAULT_SERVER_CONFIG }
+    expect(shouldSyncProfile(config)).toBe(true)
+    expect(shouldRegisterWorkspace(config)).toBe(true)
+  })
+})
+
+describe('normalizeServerConfig 向后兼容', () => {
+  it('缺字段 / 非法字段归一成默认值', () => {
+    expect(normalizeServerConfig(undefined)).toBeUndefined()
+    expect(normalizeServerConfig(null)).toBeUndefined()
+    expect(normalizeServerConfig('nope')).toBeUndefined()
+    const normalized = normalizeServerConfig({})
+    expect(normalized).toBeDefined()
+    expect(normalized?.submode).toBe('full-proxy')
+    expect(normalized?.enabled).toBe(true)
+    // 开关缺省时保持 undefined：默认值由使用侧（gateway / shouldSyncProfile）决定，
+    // 这样「老绑定没有该字段」与「用户显式写了 false」在存储上可区分。
+    expect(normalized?.autoSyncPlugins).toBeUndefined()
+    expect(normalized?.autoSyncProfile).toBeUndefined()
+    expect(normalized?.autoRegisterWorkspace).toBeUndefined()
+  })
+
+  it('保留显式关闭的开关', () => {
+    const normalized = normalizeServerConfig({
+      enabled: true,
+      submode: 'full-proxy',
+      autoSyncProfile: false,
+      autoRegisterWorkspace: false,
+      syncMemory: true
+    })
+    expect(normalized?.autoSyncProfile).toBe(false)
+    expect(normalized?.autoRegisterWorkspace).toBe(false)
+    expect(normalized?.syncMemory).toBe(true)
+  })
+
+  it('非法 submode 退回 full-proxy', () => {
+    expect(normalizeServerConfig({ enabled: true, submode: 'weird' })?.submode).toBe('full-proxy')
+    expect(normalizeServerConfig({ enabled: true, submode: 'tool-offload' })?.submode).toBe('tool-offload')
+  })
+})
+
+describe('路径与主机键工具', () => {
+  it('looksLikeWindowsPath 识别盘符与反斜杠', () => {
+    expect(looksLikeWindowsPath('C:\\Users\\x')).toBe(true)
+    expect(looksLikeWindowsPath('D:/data')).toBe(true)
+    expect(looksLikeWindowsPath('\\\\server\\share')).toBe(true)
+    expect(looksLikeWindowsPath('/root/test')).toBe(false)
+  })
+
+  it('hostKeyOf 规范化 user@host:port', () => {
+    expect(hostKeyOf({ hostname: '10.7.30.150', port: 32093, username: 'root' })).toBe('root@10.7.30.150:32093')
+    // 缺 username 时补默认 root，缺 port 时补 22（与远端引导器的判断保持一致）
+    expect(hostKeyOf({ hostname: 'h', port: 22 })).toBe('root@h:22')
+    expect(hostKeyOf({ hostname: 'H' })).toBe('root@h:22')
+  })
+})
