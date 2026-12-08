@@ -68,7 +68,7 @@ export function withRuntime(script: string): string {
  */
 export function nodeArchOf(uname: string): 'x64' | 'arm64' | undefined {
   const text = uname.trim().toLowerCase()
-  if (text === '' ) return undefined
+  if (text === '') return undefined
   // uname -m 的常见取值：x86_64 / amd64 / aarch64 / arm64 / armv7l
   if (text === 'x86_64' || text === 'amd64' || text === 'x64') return 'x64'
   if (text === 'aarch64' || text === 'arm64') return 'arm64'
