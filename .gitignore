@@ -21,3 +21,8 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+
+# 代码索引 / 代码图插件的本地缓存（dsh-code-index、dsh-code-graph 等生成，可随时重建）
+.dsh-code-index/
+.codebase-memory/
+.codegraph/
