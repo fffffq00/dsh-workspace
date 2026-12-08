@@ -29,7 +29,7 @@ import { collectPluginPackages, createPluginSyncSource, readWebProfile, SELF_PAC
 import { createProfileSyncSource } from './profile-sync.js'
 import type { ProfileSyncSource, WorkspaceRegistrationTarget } from './bootstrapper.js'
 import { portProbeCommand } from './shell.js'
-import { installWorkspaceOnRemote, type Uploader } from './workspace-install.js'
+import { installWorkspaceOnRemote, registerBundleCommand, type Uploader } from './workspace-install.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -214,6 +214,19 @@ export class RemoteServerHost {
     const probe = await shell.run(readFileCommand('$HOME/.dsh/profiles/web/package.json'), { timeoutMs: 15_000 })
     if (probe.code === 0 && probe.stdout.includes(SELF_PACKAGE)) {
       step('远端已安装 dsh-workspace，跳过安装')
+      // 但「bundle 顺序」必须每次都对一遍：老版本装过的机器上本插件排在 bundles 末尾，
+      // 工具归属补丁会晚于 dsh-code-index 装上 → 「未归因工具」全量兜底。
+      // registerBundleCommand 是幂等的（已在首位就只打印一行），代价是一次 node 启动。
+      const fixed = await shell.run(registerBundleCommand(SELF_PACKAGE), { timeoutMs: 60_000, maxBytes: 64 * 1024 })
+      if (fixed.code !== 0) {
+        step('远端 bundle 顺序修正失败（工具归属可能仍不可用，可稍后重试）')
+        return false
+      }
+      // 顺序真的变了就必须重启才生效：profile 的加载顺序只在进程启动时读一次。
+      if (fixed.stdout.includes('bundle registered first')) {
+        step('远端 bundle 顺序已修正（dsh-workspace 提前加载），需要重启生效')
+        return true
+      }
       return false
     }
     const source = config.workspaceSource ?? { kind: 'tarball' as const }
@@ -498,16 +511,42 @@ export class RemoteServerHost {
       effectiveSyncPlugins: effectiveSyncPlugins(config, defaults, available),
       defaultExcludeSyncPlugins: defaults
     }
-    const peeked = this.service.peek(hostKey)
-    if (peeked.localPort === undefined || peeked.offloadToken === undefined || peeked.offloadToken === '') {
-      return { ...base, groups: [], reachable: false }
-    }
+    const target = await this.ensureForPluginTools(hostKey, binding, config)
+    if (target === undefined) return { ...base, groups: [], reachable: false }
     try {
-      const schemas = await createHttpTransport({ localPort: peeked.localPort, token: peeked.offloadToken }).list()
+      const schemas = await createHttpTransport({ localPort: target.localPort, token: target.offloadToken }).list()
       return { ...base, groups: groupToolsByPlugin(schemas, config), reachable: true }
     } catch (error) {
       this.rt.log.warn(hostKey, 'remote-server', `读取远端工具清单失败：${error instanceof Error ? error.message : String(error)}`)
       return { ...base, groups: [], reachable: false }
+    }
+  }
+
+  /**
+   * 「插件」页要读远端工具清单时，确保隧道与远端实例可用。
+   *
+   * 之前这里只 `peek()`（纯内存读），而 `disconnect()` 或 DSH 重启会把 entry 的
+   * `localPort` / `offloadToken` 清空 —— 远端进程明明活着，界面却永远显示「未连接」，
+   * 用户只能靠猜。现在缺信息就主动 `ensure()` 一次（内部有 pending 去重与超时），
+   * 失败才回落 `reachable: false`。语义从「缓存查询」变成「确保可用后查询」。
+   */
+  private async ensureForPluginTools(
+    hostKey: string,
+    binding: RemoteBinding | undefined,
+    config: RemoteServerConfig | undefined
+  ): Promise<{ localPort: number; offloadToken: string } | undefined> {
+    const peeked = this.service.peek(hostKey)
+    if (peeked.localPort !== undefined && peeked.offloadToken !== undefined && peeked.offloadToken !== '') {
+      return { localPort: peeked.localPort, offloadToken: peeked.offloadToken }
+    }
+    if (binding === undefined || config === undefined || config.enabled !== true) return undefined
+    try {
+      const result = await this.service.ensure({ hostId: binding.hostId, hostKey, config: this.effectiveConfig(config) })
+      if (result.offloadToken === undefined || result.offloadToken === '') return undefined
+      return { localPort: result.localPort, offloadToken: result.offloadToken }
+    } catch (error) {
+      this.rt.log.warn(hostKey, 'remote-server', `自动连接远端失败：${error instanceof Error ? error.message : String(error)}`)
+      return undefined
     }
   }
 

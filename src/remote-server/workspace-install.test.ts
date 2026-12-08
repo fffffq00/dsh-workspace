@@ -28,11 +28,26 @@ describe('registerBundleCommand', () => {
     expect(script).toContain('"@yh4922/dsh-workspace"')
   })
 
-  it('幂等：已在列表里时不重写文件', () => {
+  it('插到数组首位而不是追加到末尾', () => {
     const script = decodeScript(registerBundleCommand('@yh4922/dsh-workspace'))
-    // 有 includes 判断，命中即只打印、不 writeFileSync
-    expect(script).toContain('bundles.includes(name)')
-    expect(script).toContain('bundle already registered')
+    // profile 的 patch 层按 bundles 数组顺序叠加，本插件的工具归属补丁必须最先装
+    expect(script).toContain('[name].concat(rest)')
+    expect(script).toContain('bundles.filter((item) => item !== name)')
+    // push 到末尾 = 补丁晚于 dsh-code-index 装上 = 未归因工具全量兜底
+    expect(script).not.toContain('bundles.push(')
+  })
+
+  it('幂等：已在首位时不重写文件', () => {
+    const script = decodeScript(registerBundleCommand('@yh4922/dsh-workspace'))
+    expect(script).toContain('bundles[0] === name')
+    expect(script).toContain('bundle already first')
+  })
+
+  it('已在列表但不在首位时也挪到首位（旧版本装过的机器）', () => {
+    const script = decodeScript(registerBundleCommand('@yh4922/dsh-workspace'))
+    // filter + concat 的顺序决定了这一点：无论原来在第几位都会被提前
+    expect(script).toContain('const rest = bundles.filter')
+    expect(script).toContain('profile.bundles = [name].concat(rest)')
   })
 
   it('目标文件是 profile 的 package.json（用 $HOME 展开，不硬编码 /root）', () => {

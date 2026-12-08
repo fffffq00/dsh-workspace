@@ -67,6 +67,11 @@ import {
   summarizeCredentials
 } from './profile-sync.js'
 import { progressOf, type BootstrapProgress, type BootstrapStage } from './progress.js'
+import { diffPluginSpecs, parseRemoteProfile, stalePlugins } from './plugin-sync.js'
+import { pruneBundlesCommand } from './workspace-install.js'
+
+/** 远端 web profile 的 package.json（增量 Diff 与残留清理都读它）。 */
+const REMOTE_PROFILE_PACKAGE = '$HOME/.dsh/profiles/web/package.json'
 
 /** 远端登录凭据库（DSH 自己的明文库）。 */
 const REMOTE_CREDENTIALS_FILE = `$HOME/.dsh/${CREDENTIALS_FILE}`
@@ -162,6 +167,8 @@ export interface PluginInstallSpec {
   name: string
   /** 传给 `dsh plugin add` 的完整参数。 */
   target: string
+  /** 本地 profile 里记录的原始 spec（版本范围 / `github:` / `git+https:`）。增量 Diff 用它比对。 */
+  spec?: string
   /** true = 指向本机盘符的本地路径，远端装不了，跳过。 */
   local: boolean
 }
@@ -184,6 +191,10 @@ export interface PluginSyncReport {
   failed: Array<{ name: string; reason: string }>
   /** 因指向本机盘符而跳过的包名。 */
   skipped: string[]
+  /** 远端已是最新、本次跳过重装的包名（增量 Diff 命中）。 */
+  upToDate?: string[]
+  /** 从远端 profile 清理掉的残留插件（不在当前白名单里的历史条目）。 */
+  removed?: string[]
 }
 
 /**
@@ -519,8 +530,14 @@ export class RemoteServerBootstrapper {
     if (existing.hostKey !== '' && existing.hostKey !== this.options.hostKey) return undefined
     const alive = await this.processAlive(existing.pid)
     if (!alive || !(await this.healthy(existing))) return undefined
+    const adopted = this.adopt(existing, true)
+    if (adopted === undefined) {
+      // 旧状态文件缺 offloadToken：进程虽活，但 tool-offload 端点拿不到令牌，必须重建。
+      step(`远端实例缺少 offload token（旧版本状态文件），将重新拉起`, 'reuse')
+      return undefined
+    }
     step(`复用远端 dsh（pid ${existing.pid}，端口 ${existing.port}），跳过安装阶段`, 'reuse')
-    return await this.adopt(existing, true)
+    return adopted
   }
 
   // ---------------------------------------------------------------- 隔离运行时
@@ -669,63 +686,133 @@ export class RemoteServerBootstrapper {
   /**
    * 同步插件到远端。
    *
-   * 关键决策：**逐个安装**。
-   * `dsh plugin add a b c` 是一条 pnpm 事务，其中任何一个包在 registry / git 上解析失败，
-   * 整条命令就失败，其余本来正常的插件一个都装不上。而 profile 里经常混着
-   * 「未发布到 npm 的 git 插件」和「内部私有包」，一次性安装几乎必然全灭。
-   * 逐个装可以把失败隔离到单个包，并把每个包的原因分别报给前端。
+   * 关键决策：
+   * 1. **先读远端现状再决定装什么**（增量 Diff）。`dsh plugin add` 是 pnpm 直通，每次都会
+   *    完整解析依赖；插件多的时候一次「立即同步」要跑几分钟。读远端 `package.json` 后，
+   *    版本等价的包整批跳过，只对真正有差异的包调用 pnpm。
+   * 2. **逐个安装而不是一条命令**。`dsh plugin add a b c` 是一条 pnpm 事务，其中任何一个
+   *    包在 registry / git 上解析失败，整条命令就失败，其余本来正常的插件一个都装不上。
+   *    逐个装可以把失败隔离到单个包，并把每个包的原因分别报给前端。
+   * 3. **清理白名单外的残留**。`dsh plugin add` 只增不减，历史上同步过、后来被移出白名单
+   *    的包会永久留在远端 profile 里被加载，启动时 `ERR_MODULE_NOT_FOUND`。
    */
   private async syncPlugins(step: (text: string, stage?: BootstrapStage) => void): Promise<PluginSyncReport> {
-    const report: PluginSyncReport = { installed: [], failed: [], skipped: [] }
+    const report: PluginSyncReport = { installed: [], failed: [], skipped: [], upToDate: [], removed: [] }
     const source = this.options.pluginSync
     if (source === undefined) return report
     let specs: PluginInstallSpec[]
     try {
       specs = (await source.specs?.()) ?? (await source.packages()).map((name) => ({ name, target: name, local: false }))
     } catch (error) {
-      step(`读取本地插件清单失败，跳过同步：${error instanceof Error ? error.message : String(error)}`)
+      step(`读取本地插件清单失败，跳过同步：${errorText(error)}`)
       return report
     }
-    const installable = specs.filter((entry) => !entry.local)
-    for (const entry of specs) {
-      if (entry.local) report.skipped.push(entry.name)
-    }
-    if (report.skipped.length > 0) {
+
+    // 远端现状：读不到就当空状态（等价于「全部需要安装」），绝不因此中断同步。
+    step('正在读取远端已安装插件…', 'sync-plugins')
+    const remote = parseRemoteProfile(await this.readRemoteProfileText())
+    const diff = diffPluginSpecs(specs, remote)
+    report.skipped.push(...diff.skipped)
+    report.upToDate?.push(...diff.upToDate)
+    if (diff.skipped.length > 0) {
       // 明确告诉用户跳过了什么、为什么 —— 静默丢弃会让人以为同步成功了。
-      step(`跳过本机路径插件（远端 Linux 无法安装）：${report.skipped.join(', ')}`, 'sync-plugins')
+      step(`跳过本机路径插件（远端 Linux 无法安装）：${diff.skipped.join(', ')}`, 'sync-plugins')
     }
+    if (diff.upToDate.length > 0) {
+      step(`${diff.upToDate.length} 个插件已是最新，跳过重装`, 'sync-plugins')
+    }
+
+    const installable = diff.missing
     if (installable.length === 0) {
-      await this.syncProfileFiles(step)
-      return report
-    }
-    step(`同步 ${installable.length} 个插件到远端（逐个安装，失败不互相影响）`, 'sync-plugins')
-    for (const [index, entry] of installable.entries()) {
-      step(`(${index + 1}/${installable.length}) 正在安装 ${entry.target}`, 'sync-plugins')
-      const result = await this.options.shell.run(
-        withPath(withRuntime(withProxy(`${this.dshBin()} plugin --profile web add ${pnpmPluginArgs()} ${shQuote(entry.target)}`, this.options.config.proxy))),
-        { timeoutMs: PLUGIN_INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
-      )
-      if (ok(result)) {
-        report.installed.push(entry.name)
-      } else {
-        const reason = tailLines(result.stderr || result.stdout, 5) || '（无输出）'
-        report.failed.push({ name: entry.name, reason })
-        step(`插件 ${entry.name} 安装失败（继续安装其余插件）：${reason.split('\n').pop() ?? ''}`, 'sync-plugins')
+      step('远端插件清单已是最新，无需安装', 'sync-plugins')
+    } else {
+      step(`需要安装 ${installable.length} 个插件（逐个安装，失败不互相影响）`, 'sync-plugins')
+      for (const [index, entry] of installable.entries()) {
+        step(`(${index + 1}/${installable.length}) 正在安装 ${entry.target}`, 'sync-plugins')
+        const result = await this.options.shell.run(
+          withPath(withRuntime(withProxy(`${this.dshBin()} plugin --profile web add ${pnpmPluginArgs()} ${shQuote(entry.target)}`, this.options.config.proxy))),
+          { timeoutMs: PLUGIN_INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
+        )
+        if (ok(result)) {
+          report.installed.push(entry.name)
+        } else {
+          const reason = tailLines(result.stderr || result.stdout, 5) || '（无输出）'
+          report.failed.push({ name: entry.name, reason })
+          step(`插件 ${entry.name} 安装失败（继续安装其余插件）：${reason.split('\n').pop() ?? ''}`, 'sync-plugins')
+        }
       }
     }
+
+    // 残留清理：远端有、当前白名单里没有的包（典型是历史遗留的 dsh-ops）。
+    const targets = specs.map((entry) => entry.name)
+    const stale = stalePlugins(remote, targets)
+    if (stale.length > 0) {
+      step(`正在清理残留插件：${stale.join(', ')}`, 'sync-plugins')
+      report.removed?.push(...(await this.pruneRemotePlugins(stale, step)))
+    }
+
     step(
       report.failed.length === 0
-        ? `插件同步完成（${report.installed.length} 个）`
+        ? `插件同步完成（新装 ${report.installed.length} 个，${report.upToDate?.length ?? 0} 个已是最新，清理 ${report.removed?.length ?? 0} 个残留）`
         : `插件同步完成：成功 ${report.installed.length} 个，失败 ${report.failed.length} 个`,
       'sync-plugins'
     )
     await this.syncProfileFiles(step)
-    // 新插件只有重启后才加载。已有一个健康实例时先停掉，让后面的 reuseOrLaunch 重新拉起。
-    if (report.installed.length > 0 && (await this.hasLiveServer())) {
+    // 新插件 / 清理残留都需要重启才生效。已有一个健康实例时先停掉，让后面的 reuseOrLaunch 重新拉起。
+    const changed = report.installed.length > 0 || (report.removed?.length ?? 0) > 0
+    if (changed && (await this.hasLiveServer())) {
       step('重启远端 dsh 以加载新插件…', 'launch')
       await this.stop()
     }
     return report
+  }
+
+  /** 读远端 profile 的 package.json 原文（读不到返回空串）。 */
+  private async readRemoteProfileText(): Promise<string> {
+    try {
+      const result = await this.options.shell.run(readFileCommand(REMOTE_PROFILE_PACKAGE), { timeoutMs: 15_000 })
+      return ok(result) ? result.stdout : ''
+    } catch {
+      return ''
+    }
+  }
+
+  /**
+   * 从远端 profile 里摘掉残留插件。
+   *
+   * 分两步：`dsh plugin --profile web remove` 删 `dependencies` 与 node_modules，
+   * 再用 node 脚本把 `dsh.profile.bundles` 里的同名条目删掉 —— 后者 pnpm 不会动，
+   * 但 profile 恰恰是按 bundles 加载的，不清就会继续 `ERR_MODULE_NOT_FOUND`。
+   *
+   * 返回实际清理成功的包名；失败只记 step，不中断（清理是尽力而为的收尾动作）。
+   */
+  private async pruneRemotePlugins(
+    stale: readonly string[],
+    step: (text: string, stage?: BootstrapStage) => void
+  ): Promise<string[]> {
+    if (stale.length === 0) return []
+    const removed: string[] = []
+    // 逐个 remove：pnpm 的 remove 对不存在的包会报错，一条命令里有一个失败就整条失败。
+    for (const name of stale) {
+      const result = await this.options.shell.run(
+        withPath(withRuntime(withProxy(`${this.dshBin()} plugin --profile web remove ${shQuote(name)}`, this.options.config.proxy))),
+        { timeoutMs: PLUGIN_INSTALL_TIMEOUT_MS, maxBytes: 256 * 1024 }
+      )
+      if (ok(result)) removed.push(name)
+      else {
+        step(
+          `清理残留插件 ${name} 失败（已跳过）：${(tailLines(result.stderr || result.stdout, 3) || '').split('\n').pop() ?? ''}`,
+          'sync-plugins'
+        )
+      }
+    }
+    // 不管 pnpm 那步成功与否，都把 bundles 里的残留条目摘掉：留在 bundles 里必然加载失败。
+    const pruned = await this.options.shell.run(withPath(withRuntime(pruneBundlesCommand(stale))), {
+      timeoutMs: 30_000,
+      maxBytes: 64 * 1024
+    })
+    if (!ok(pruned)) step('清理远端 profile bundles 失败（远端可能仍会尝试加载残留插件）', 'sync-plugins')
+    return removed
   }
 
   private async syncProfileFiles(step: (text: string, stage?: BootstrapStage) => void): Promise<void> {
@@ -835,11 +922,20 @@ export class RemoteServerBootstrapper {
     return isLiveDshProcess(parseProcessProbe(result.stdout))
   }
 
-  private async adopt(state: RemoteServerState, reused: boolean): Promise<BootstrapResult> {
+  /**
+   * 采用远端已有的状态。
+   *
+   * **缺 `offloadToken` 的旧状态文件视为不可复用**：该 token 只在 `launch()` 时通过
+   * `DSHWS_OFFLOAD_TOKEN` 环境变量注入，事后无法补发。旧版本写的状态文件没有这个字段，
+   * 若直接复用，`tool-offload` 永远拿不到令牌、`/_dshws_tools` 恒 401，
+   * 表现为「远端明明在跑但插件页永远未连接」。这里返回 undefined 让调用方重新拉起。
+   */
+  private adopt(state: RemoteServerState, reused: boolean): BootstrapResult | undefined {
+    if (state.offloadToken === undefined || state.offloadToken === '') return undefined
     return {
       remotePort: state.port,
       token: state.token,
-      ...(state.offloadToken === undefined ? {} : { offloadToken: state.offloadToken }),
+      offloadToken: state.offloadToken,
       pid: state.pid,
       reused,
       steps: []
@@ -854,10 +950,15 @@ export class RemoteServerBootstrapper {
       const alive = await this.processAlive(existing.pid)
       const healthy = alive && (await this.healthy(existing))
       if (alive && healthy) {
-        step(`复用远端 dsh（pid ${existing.pid}，端口 ${existing.port}）`, 'reuse')
-        return { ...(await this.adopt(existing, true)), steps }
+        const adopted = this.adopt(existing, true)
+        if (adopted !== undefined) {
+          step(`复用远端 dsh（pid ${existing.pid}，端口 ${existing.port}）`, 'reuse')
+          return { ...adopted, steps }
+        }
+        step(`远端实例缺少 offload token（旧版本状态文件），将重新拉起`, 'launch')
+      } else {
+        step(`残留状态不可用（pid ${existing.pid} 存活=${alive}，端口 ${existing.port} 可连=${healthy}），重新拉起`)
       }
-      step(`残留状态不可用（pid ${existing.pid} 存活=${alive}，端口 ${existing.port} 可连=${healthy}），重新拉起`)
     }
 
     await this.options.shell.run(removeFileCommand(REMOTE_STATE_FILE), { timeoutMs: 10_000 })

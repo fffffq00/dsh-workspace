@@ -507,7 +507,19 @@ export function toRemotePath(binding: RemoteBinding, input: string): string {
  * macOS /var → /private/var），会话 cwd 与登记时的写法未必一致。Windows 的 path.relative 本身不区分大小写。
  */
 function localRelative(root: string, target: string): string | undefined {
+  /**
+   * 只对**确实存在**的本地路径调 realpathSync，UNC 路径直接原样返回。
+   *
+   * 两个真实踩过的坑：
+   * 1. UNC 路径（`\\srv\share\...`）一旦被触碰，Windows 会真的去连网络共享：
+   *    `existsSync` 实测要 12 秒才超时返回 false，`realpathSync` 直接把调用方卡死
+   *    （vitest 里表现为 5s 超时，交互里能卡几十秒）。所以 UNC 必须在**任何** fs 调用之前短路。
+   * 2. 不存在的盘符：existsSync 是纯本地判断，代价可以忽略，用来兜住其余情况。
+   */
   const real = (p: string): string => {
+    // UNC 先短路：连 existsSync 都不能碰（见上）
+    if (p.startsWith('\\\\')) return p
+    if (!existsSync(p)) return p
     try {
       return realpathSync.native(p)
     } catch {

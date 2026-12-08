@@ -200,4 +200,49 @@ export const REMOTE_SERVER_CSS = `
 .dshws-mem-row:hover { border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); }
 .dshws-mem-row .dshws-mem-node-label { font-size: 13px; word-break: break-all; }
 .dshws-mem-row .dshws-mem-hint { flex: 0 1 auto; }
+
+/*
+ * 插件页专用行样式。
+ *
+ * 与 dshws-mem-row（记忆 / 设置页共用，一行一张带边框的卡片）刻意分开：
+ * 插件页是「一屏十几个插件」的列表，每行都画一圈边框会显得又碎又吵。
+ * 这里改成**单卡片 + 行间细分割线**，并且把右侧的「药丸按钮 + 开关」收成一个
+ * 靠右对齐的操作组 —— 开关与按钮在同一行右端，视线扫下来是一条直线。
+ */
+.dshws-plugins-list {
+  display: flex; flex-direction: column; min-width: 0;
+  margin-top: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px;
+  overflow: hidden; background: var(--dsw-alias-bg-layer-1, transparent);
+}
+.dshws-plugins-item {
+  display: flex; align-items: center; gap: 12px; justify-content: space-between;
+  padding: 10px 14px; min-width: 0;
+  border-top: 1px solid var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));
+}
+.dshws-plugins-item:first-child { border-top: none; }
+.dshws-plugins-item:hover { background: var(--dsw-alias-bg-layer-2, transparent); }
+.dshws-plugins-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dshws-plugins-name { font-size: 13px; color: var(--dsw-alias-label-primary); word-break: break-all; }
+.dshws-plugins-desc { font-size: 12px; color: var(--dsw-alias-label-tertiary); word-break: break-word; }
+.dshws-plugins-actions {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px; justify-content: flex-end;
+}
+/* 药丸按钮：比默认 ghost 按钮更轻，长列表里不抢视觉。 */
+.dshws-plugins-pill {
+  font-size: 12px; line-height: 1; padding: 5px 10px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l2); background: transparent; cursor: pointer;
+  color: var(--dsw-alias-label-secondary); white-space: nowrap;
+}
+.dshws-plugins-pill:hover:not(:disabled) { border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); color: var(--dsw-alias-label-primary); }
+.dshws-plugins-pill:disabled { opacity: 0.5; cursor: default; }
+.dshws-plugins-pill[data-active='true'] {
+  color: var(--dsw-alias-status-success, #2ea043);
+  border-color: color-mix(in srgb, var(--dsw-alias-status-success, #2ea043) 45%, transparent);
+}
+/* 进度 / 错误横幅：比普通 hero 更窄，避免和上方工作区标题抢空间。 */
+.dshws-mem-hero[data-tone='progress'] { border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); }
+.dshws-mem-hero[data-tone='error'] {
+  border-color: color-mix(in srgb, var(--dsw-alias-status-error, #f85149) 45%, transparent);
+}
+.dshws-mem-hero[data-tone='error'] .dshws-mem-hero-title { color: var(--dsw-alias-status-error, #f85149); }
 `

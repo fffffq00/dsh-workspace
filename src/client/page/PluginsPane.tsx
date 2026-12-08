@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Translate } from '../context.js'
 import type { WorkspaceApi } from '../api.js'
-import type { RemotePluginsView } from '../../wire/remote-server.js'
+import type { RemotePluginsView, RemoteServerStatusView } from '../../wire/remote-server.js'
 import type { RemoteWorkspaceView } from '../../wire/dto.js'
 import { isChecked, localOnlyReasonOf, setAllPlugins, splitGroups, toggleDisabled, toggleExclude, togglePlugin, whitelistState } from '../workspace/plugin-view.js'
 
@@ -32,6 +32,10 @@ export function PluginsPane(props: PluginsPaneProps) {
   const [view, setView] = useState<RemotePluginsView | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  /** 同步期间的实时进度文案（轮询 status 得到）；null = 未在同步。 */
+  const [syncStep, setSyncStep] = useState<string | null>(null)
+  /** 同步失败原因：留在页面顶部，直到用户下次点同步或手动关闭。 */
+  const [syncError, setSyncError] = useState<string | null>(null)
 
   // 只关心 Server 模式工作区：agentless 工作区没有插件可谈。
   const serverWorkspaces = useMemo(
@@ -87,6 +91,34 @@ export function PluginsPane(props: PluginsPaneProps) {
   }, [selected, load])
 
   const hostKey = selected?.server?.hostKey
+
+  // 同步期间每秒轮询一次 status：远端装插件 + 重启可能要几十秒，没有进度用户只会
+  // 看到按钮转圈然后突然变「未连接」。文案直接取 status.step（引导器每步都会写）。
+  const syncing = busy === 'install'
+  useEffect(() => {
+    if (!syncing || hostKey === undefined) return
+    let cancelled = false
+    const poll = async (): Promise<void> => {
+      try {
+        const result = await call('remoteServer', { op: 'status' })
+        if (cancelled) return
+        const status: RemoteServerStatusView | undefined = result.statuses.find((item) => item.hostKey === hostKey)
+        if (status === undefined) return
+        if (status.step !== undefined && status.step !== '') setSyncStep(status.step)
+        else if (status.phase === 'ready') setSyncStep(null)
+      } catch {
+        // 轮询失败不打扰用户：真正的失败会由 syncNow 的返回值报出来。
+      }
+    }
+    void poll()
+    const timer = setInterval(() => void poll(), 1000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncing, hostKey, call])
+
   const available = view?.available ?? []
   // 用「生效清单」而不是原始 syncPlugins：主机未定制白名单时，生效清单 = 全量减全局排除。
   const checkedList = view?.effectiveSyncPlugins
@@ -145,15 +177,30 @@ export function PluginsPane(props: PluginsPaneProps) {
   }
 
   /** 触发一次远端插件安装（只装白名单内的）。 */
-  const syncNow = async () => {    if (hostKey === undefined) return
+  const syncNow = async () => {
+    if (hostKey === undefined) return
     setBusy('install')
+    setSyncError(null)
+    setSyncStep(t('plugins.syncing'))
     try {
-      await call('remoteServer', { op: 'action', action: 'sync-plugins', hostKey })
+      const result = await call('remoteServer', { op: 'action', action: 'sync-plugins', hostKey })
+      const outcome = result.result
+      const text = outcome?.step ?? ''
+      // ok=false 或带失败明细都算失败：必须留在页面顶部，不能只弹一个一闪而过的 toast。
+      const failedCount = outcome?.plugins?.failed.length ?? 0
+      if (failedCount > 0 || text.includes('失败')) {
+        setSyncError(text === '' ? t('plugins.syncFailed') : text)
+      } else if (text !== '') {
+        props.notify(text)
+      }
       await load(selected)
-      props.notify(t('plugins.saved'))
     } catch (error) {
+      setSyncError(error instanceof Error ? error.message : String(error))
       props.onError(error)
+      // 失败也刷新一次：服务端已尽力把隧道拉回来，界面要反映真实状态。
+      await load(selected)
     } finally {
+      setSyncStep(null)
       setBusy(null)
     }
   }
@@ -225,6 +272,29 @@ export function PluginsPane(props: PluginsPaneProps) {
             </div>
           </section>
 
+          {syncing ? (
+            <section className="dshws-mem-hero" data-tone="progress">
+              <div className="dshws-mem-hero-text">
+                <div className="dshws-mem-hero-title">{t('plugins.syncProgressTitle')}</div>
+                <div className="dshws-mem-hero-sub dshws-mono">{syncStep ?? t('plugins.syncing')}</div>
+              </div>
+            </section>
+          ) : null}
+
+          {syncError !== null ? (
+            <section className="dshws-mem-hero" data-tone="error">
+              <div className="dshws-mem-hero-text">
+                <div className="dshws-mem-hero-title">{t('plugins.syncFailedTitle')}</div>
+                <div className="dshws-mem-hero-sub">{syncError}</div>
+              </div>
+              <div className="dshws-mem-toolbar">
+                <Button size="sm" variant="ghost" onClick={() => setSyncError(null)}>
+                  {t('plugins.dismiss')}
+                </Button>
+              </div>
+            </section>
+          ) : null}
+
           {view !== null && !view.reachable ? (
             <section className="dshws-mem-hero">
               <div className="dshws-mem-hero-text">
@@ -250,40 +320,45 @@ export function PluginsPane(props: PluginsPaneProps) {
             {available.length === 0 ? (
               <div className="dshws-mem-hint">{t('plugins.empty')}</div>
             ) : (
-              available.map((name) => {
-                const reason = localOnlyReasonOf(view ?? undefined, name)
-                const excluded = globallyExcluded(name)
-                const custom = view?.syncPlugins !== undefined
-                return (
-                  <div key={name} className="dshws-mem-row">
-                    <div style={{ minWidth: 0 }}>
-                      <div className="dshws-mem-node-label">{name}</div>
-                      {reason !== undefined ? (
-                        <div className="dshws-mem-hint">
-                          {t('plugins.localOnly')}：{reason}
-                        </div>
-                      ) : null}
+              <div className="dshws-plugins-list">
+                {available.map((name) => {
+                  const reason = localOnlyReasonOf(view ?? undefined, name)
+                  const excluded = globallyExcluded(name)
+                  const custom = view?.syncPlugins !== undefined
+                  return (
+                    <div key={name} className="dshws-plugins-item">
+                      <div className="dshws-plugins-meta">
+                        <div className="dshws-plugins-name">{name}</div>
+                        {reason !== undefined ? (
+                          <div className="dshws-plugins-desc">
+                            {t('plugins.localOnly')}：{reason}
+                          </div>
+                        ) : null}
+                      </div>
+                      <div className="dshws-plugins-actions">
+                        <button
+                          type="button"
+                          className="dshws-plugins-pill"
+                          data-active={excluded}
+                          disabled={busy !== null}
+                          title={custom ? t('plugins.globalExcludeShadowed') : undefined}
+                          onClick={() =>
+                            void saveGlobalExclude(toggleExclude(view?.defaultExcludeSyncPlugins ?? [], name, !excluded))
+                          }
+                        >
+                          {excluded ? t('plugins.inGlobalExclude') : t('plugins.addGlobalExclude')}
+                        </button>
+                        <Switch
+                          checked={isChecked(checkedList, name)}
+                          label={name}
+                          disabled={busy !== null}
+                          onChange={(next) => void saveWhitelist(togglePlugin(checkedList, available, name, next))}
+                        />
+                      </div>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy !== null}
-                      title={custom ? t('plugins.globalExcludeShadowed') : undefined}
-                      onClick={() =>
-                        void saveGlobalExclude(toggleExclude(view?.defaultExcludeSyncPlugins ?? [], name, !excluded))
-                      }
-                    >
-                      {excluded ? t('plugins.inGlobalExclude') : t('plugins.addGlobalExclude')}
-                    </Button>
-                    <Switch
-                      checked={isChecked(checkedList, name)}
-                      label={name}
-                      disabled={busy !== null}
-                      onChange={(next) => void saveWhitelist(togglePlugin(checkedList, available, name, next))}
-                    />
-                  </div>
-                )
-              })
+                  )
+                })}
+              </div>
             )}
           </section>
 
@@ -293,22 +368,26 @@ export function PluginsPane(props: PluginsPaneProps) {
             {split.plugins.length === 0 ? (
               <div className="dshws-mem-hint">{t('plugins.toolsNone')}</div>
             ) : (
-              split.plugins.map((group) => (
-                <div key={group.pluginName} className="dshws-mem-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="dshws-mem-node-label">{group.pluginName}</div>
-                    <div className="dshws-mem-hint">
-                      {t('plugins.tools').replace('{count}', String(group.tools.length))} · {group.tools.join(', ')}
+              <div className="dshws-plugins-list">
+                {split.plugins.map((group) => (
+                  <div key={group.pluginName} className="dshws-plugins-item">
+                    <div className="dshws-plugins-meta">
+                      <div className="dshws-plugins-name">{group.pluginName}</div>
+                      <div className="dshws-plugins-desc">
+                        {t('plugins.tools').replace('{count}', String(group.tools.length))} · {group.tools.join(', ')}
+                      </div>
+                    </div>
+                    <div className="dshws-plugins-actions">
+                      <Switch
+                        checked={!disabled.includes(group.pluginName)}
+                        label={group.pluginName}
+                        disabled={busy !== null}
+                        onChange={(next) => void saveDisabled(toggleDisabled(disabled, group.pluginName, next))}
+                      />
                     </div>
                   </div>
-                  <Switch
-                    checked={!disabled.includes(group.pluginName)}
-                    label={group.pluginName}
-                    disabled={busy !== null}
-                    onChange={(next) => void saveDisabled(toggleDisabled(disabled, group.pluginName, next))}
-                  />
-                </div>
-              ))
+                ))}
+              </div>
             )}
             {split.unknown !== undefined ? (
               <>

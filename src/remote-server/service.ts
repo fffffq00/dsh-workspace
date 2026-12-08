@@ -338,7 +338,14 @@ export class RemoteServerService {
       hostKey: entry.hostKey,
       config: entry.config,
       shell: this.deps.shellFor(entry.hostId),
-      onProgress: (progress) => this.applyProgress(entry, progress),
+      onProgress: (progress) => {
+        this.applyProgress(entry, progress)
+        // 同步写一份到连接日志：前端「插件」页的 1s 轮询与「连接日志」面板都读它，
+        // 否则用户点「立即同步」只看到按钮转圈，完全不知道卡在哪一步。
+        if (progress.detail !== undefined && progress.detail !== '') {
+          this.deps.log?.(entry.hostId, progress.detail)
+        }
+      },
       ...(extra.skipReuse === true ? { skipReuse: true } : {}),
       ...(this.deps.installWorkspace === undefined
         ? {}
@@ -411,7 +418,16 @@ export class RemoteServerService {
     return await this.makeBootstrapper(entry).logs(lines)
   }
 
-  /** 立即同步插件（同步完成后若远端进程在跑会自动重启使其生效）。 */
+  /**
+   * 立即同步插件。
+   *
+   * 三条硬约束（都是实测踩出来的）：
+   *  1. 同步期间必须把 phase 置为 `bootstrapping` 并持续上报 step —— 前端「插件」页靠
+   *     1s 轮询 `status` 显示进度，否则按钮只转圈、用户完全不知道卡在哪一步。
+   *  2. 同步会让远端进程**重启**（新插件只有重启才加载），端口可能变化 → 旧隧道必然失效。
+   *     所以结束时**必须**重新建隧道，不能把「已连接」留成「未连接」。
+   *  3. 失败也要先把隧道拉回来再报错：插件没装上不该顺带把工作区弄断线。
+   */
   async syncPlugins(
     hostId: string,
     hostKey: string,
@@ -420,29 +436,73 @@ export class RemoteServerService {
     const entry = this.entryOf(hostId, hostKey, config)
     const source = this.deps.pluginSyncFor?.(hostId)
     if (source === undefined) return { ok: false, step: '未配置插件同步来源' }
+    entry.phase = 'bootstrapping'
+    entry.lastError = undefined
+    entry.errorStage = undefined
+    entry.logTail = undefined
+    entry.progress = progressOf('sync-plugins', '正在同步远端插件…')
+    entry.step = '正在同步远端插件…'
+    this.emit(entry)
+    this.deps.log?.(hostId, '开始同步远端插件')
     // skipReuse：用户显式点了「立即同步插件」，不能因为远端实例健康就整段跳过同步。
     const bootstrapper = this.makeBootstrapper({ ...entry, config: { ...config, autoSyncPlugins: true } }, { skipReuse: true })
+    let failure: string | undefined
+    let report: PluginSyncReport | undefined
+    let remotePort: number | undefined
     try {
       const result = await bootstrapper.ensure()
-      const report = result.plugins
-      const failed = report?.failed.length ?? 0
-      const installed = report?.installed.length ?? 0
-      const skipped = report?.skipped.length ?? 0
-      const parts = [`成功 ${installed} 个`]
-      if (failed > 0) parts.push(`失败 ${failed} 个（${report?.failed.map((item) => item.name).join(', ') ?? ''}）`)
-      if (skipped > 0) parts.push(`跳过本机路径 ${skipped} 个`)
-      // 同步完成后把远端端口 / token 同步回 entry，避免下一次 ensure 重复引导。
+      report = result.plugins
+      remotePort = result.remotePort
       entry.remotePort = result.remotePort
       entry.token = result.token
       entry.offloadToken = result.offloadToken ?? entry.offloadToken
-      return {
-        ok: failed === 0,
-        step: `插件同步完成：${parts.join('，')}（远端端口 ${result.remotePort}）`,
-        ...(report === undefined ? {} : { plugins: report })
-      }
+      entry.profile = result.profile ?? entry.profile
+      entry.workspace = result.workspace ?? entry.workspace
     } catch (error) {
-      return { ok: false, step: error instanceof Error ? error.message : String(error) }
+      failure = error instanceof Error ? error.message : String(error)
+      this.deps.log?.(hostId, `插件同步失败：${failure}`, error instanceof Error ? error.stack : undefined)
+      if (error instanceof BootstrapError && error.detail !== undefined) entry.logTail = error.detail
+      if (error instanceof BootstrapError && error.stage !== undefined) entry.errorStage = error.stage
     }
+
+    // 无论成败都尝试把隧道恢复回来（重启后端口可能已变，tunnels.ensure 会按新端口重建）。
+    const target = remotePort ?? entry.remotePort
+    let tunnelError: string | undefined
+    if (target !== undefined) {
+      try {
+        entry.step = '正在重建 SSH 隧道…'
+        this.applyProgress(entry, progressOf('tunnel', `127.0.0.1 → 127.0.0.1:${target}`))
+        entry.localPort = await this.tunnels.ensure({ hostKey, hostId, remotePort: target })
+        entry.phase = 'ready'
+        entry.step = undefined
+        this.applyProgress(entry, progressOf('ready', `${entry.localPort} → ${target}`))
+      } catch (error) {
+        tunnelError = error instanceof Error ? error.message : String(error)
+      }
+    }
+
+    const problem = failure ?? tunnelError
+    if (problem !== undefined) {
+      entry.phase = 'error'
+      entry.lastError = problem
+      entry.step = undefined
+      entry.errorStage = entry.errorStage ?? entry.progress?.stage
+      entry.progress = progressOf('error', problem)
+      this.emit(entry)
+      this.deps.log?.(hostId, `插件同步未完成：${problem}`)
+      const suffix = tunnelError === undefined ? '' : `（隧道恢复失败：${tunnelError}）`
+      return { ok: false, step: `插件同步失败：${failure ?? '未知原因'}${suffix}`, ...(report === undefined ? {} : { plugins: report }) }
+    }
+
+    const failed = report?.failed.length ?? 0
+    const installed = report?.installed.length ?? 0
+    const skipped = report?.skipped.length ?? 0
+    const parts = [`成功 ${installed} 个`]
+    if (failed > 0) parts.push(`失败 ${failed} 个（${report?.failed.map((item) => item.name).join(', ') ?? ''}）`)
+    if (skipped > 0) parts.push(`跳过本机路径 ${skipped} 个`)
+    const step = `插件同步完成：${parts.join('，')}（远端端口 ${entry.remotePort ?? '?'}）`
+    this.deps.log?.(hostId, step)
+    return { ok: failed === 0, step, ...(report === undefined ? {} : { plugins: report }) }
   }
 
   /** 断开某台主机的隧道（保留远端进程与已记住的端口；下次进入会自动重连）。 */

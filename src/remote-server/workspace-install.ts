@@ -143,7 +143,17 @@ export interface InstallWorkspaceOptions {
  * 但那条路径只在插件管理器的安装流程里跑，`dsh plugin add` 走的是 pnpm 直通，绕过了它。
  *
  * 用 node 读写 JSON（不用 sed/jq）：远端不一定有 jq，而 node 是隔离运行时自带的。
- * 幂等：已经在列表里就原样退出，不重写文件。
+ *
+ * **必须插到数组首位，不能 push 到末尾。**
+ * profile 的 patch 层是**按 `dsh.profile.bundles` 的数组顺序**叠加的
+ * （`dsh/lib/profile-boot-*.js`：`bundle layers in dsh.profile.bundles order`）。
+ * 本插件要给 `ToolsService.register()` 打归因补丁（`tool-owner.ts`），而补丁只在
+ * 「工具注册那一刻」能记下归属 —— 一旦排在 `dsh-code-index` / `dsh-code-graph`
+ * 后面加载，那 37 个工具早就注册完了，`primeOwnerIndex()` 又明确拒绝事后补记，
+ * 结果就是「未归因工具」全量兜底、按插件启用/禁用彻底失效（实测踩过）。
+ * 所以这里用 `unshift`，并且**已在列表但不在首位时也要挪到首位**（旧版本装过的机器）。
+ *
+ * 幂等：已经是首位就原样退出，不重写文件。
  */
 export function registerBundleCommand(packageName: string): string {
   const script = [
@@ -154,10 +164,13 @@ export function registerBundleCommand(packageName: string): string {
     `const profile = (dsh.profile = dsh.profile || {})`,
     `const bundles = (profile.bundles = profile.bundles || [])`,
     `const name = ${JSON.stringify(packageName)}`,
-    `if (bundles.includes(name)) { console.log('bundle already registered') } else {`,
-    `  bundles.push(name)`,
+    `const rest = bundles.filter((item) => item !== name)`,
+    `if (bundles[0] === name && rest.length === bundles.length - 1) {`,
+    `  console.log('bundle already first: ' + name)`,
+    `} else {`,
+    `  profile.bundles = [name].concat(rest)`,
     `  fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\\n')`,
-    `  console.log('bundle registered: ' + name)`,
+    `  console.log('bundle registered first: ' + name)`,
     `}`
   ].join('\n')
   const encoded = Buffer.from(script, 'utf8').toString('base64')
@@ -166,6 +179,38 @@ export function registerBundleCommand(packageName: string): string {
       `printf %s ${shQuote(encoded)} | base64 -d > "$DSHWS_RUNTIME_ROOT/tmp/register-bundle.cjs" && ` +
         `node "$DSHWS_RUNTIME_ROOT/tmp/register-bundle.cjs"`
     )
+  )
+}
+
+/**
+ * 从 profile 的 `dsh.profile.bundles` 里摘掉若干包名。
+ *
+ * 与 `registerBundleCommand` 对称：`dsh plugin remove` 只改 `dependencies`，
+ * 而 profile 是按 `dsh.profile.bundles` 加载的。残留条目留在 bundles 里，
+ * 远端启动就会 `ERR_MODULE_NOT_FOUND`（典型是历史遗留的 `dsh-ops`）。
+ *
+ * 幂等：没有命中的条目时原样退出，不重写文件。
+ */
+export function pruneBundlesCommand(names: readonly string[]): string {
+  const script = [
+    `const fs = require('node:fs')`,
+    `const file = process.env.HOME + '/.dsh/profiles/web/package.json'`,
+    `if (!fs.existsSync(file)) { console.log('no profile'); process.exit(0) }`,
+    `const pkg = JSON.parse(fs.readFileSync(file, 'utf8'))`,
+    `const profile = pkg.dsh && pkg.dsh.profile`,
+    `const bundles = profile && Array.isArray(profile.bundles) ? profile.bundles : []`,
+    `const drop = new Set(${JSON.stringify([...names])})`,
+    `const kept = bundles.filter((name) => !drop.has(name))`,
+    `if (kept.length === bundles.length) { console.log('nothing to prune') } else {`,
+    `  profile.bundles = kept`,
+    `  fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\\n')`,
+    `  console.log('pruned bundles: ' + bundles.filter((name) => drop.has(name)).join(', '))`,
+    `}`
+  ].join('\n')
+  const encoded = Buffer.from(script, 'utf8').toString('base64')
+  return (
+    `printf %s ${shQuote(encoded)} | base64 -d > "$DSHWS_RUNTIME_ROOT/tmp/prune-bundles.cjs" && ` +
+    `node "$DSHWS_RUNTIME_ROOT/tmp/prune-bundles.cjs"`
   )
 }
 

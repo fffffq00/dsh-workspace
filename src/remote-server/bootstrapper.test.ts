@@ -1,4 +1,4 @@
-﻿/*
+/*
  * @Description: 远端 Server 模式纯函数测试（配置归一、主机键、Windows 路径过滤、状态文件、日志解析）
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/remote-server/bootstrapper.test.ts
@@ -416,7 +416,7 @@ describe('引导器', () => {
   })
 
   it('已安装时跳过安装，并复用健康进程', async () => {
-    const state = { pid: 777, port: 23456, token: 'tok', startedAt: 'x', hostKey: 'root@h:22' }
+    const state = { pid: 777, port: 23456, token: 'tok', offloadToken: 'off', startedAt: 'x', hostKey: 'root@h:22' }
     const shell = new FakeShell()
       .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
       .on(/--version/, { stdout: '0.2.2' })
@@ -686,7 +686,7 @@ describe('引导器', () => {
   })
 
   it('已有健康实例时走快路径：跳过安装与加锁，直接复用', async () => {
-    const state = { pid: 5, port: 23456, token: 't', startedAt: 'x', hostKey: 'root@h:22' }
+    const state = { pid: 5, port: 23456, token: 't', offloadToken: 'off', startedAt: 'x', hostKey: 'root@h:22' }
     const shell = new FakeShell()
       .on(/cat .*remote-server\.json/, { stdout: serializeState(state) })
       .on(/kill -0 5/, { stdout: 'S\nnode dsh web' })

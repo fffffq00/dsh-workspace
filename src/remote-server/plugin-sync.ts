@@ -20,7 +20,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { dshHome } from '../paths.js'
 import { filterWindowsPaths } from './config.js'
-import type { PluginSyncSource } from './bootstrapper.js'
+import type { PluginInstallSpec, PluginSyncSource } from './bootstrapper.js'
 
 /** 本插件自身：远端装它由引导器单独负责（tarball / git），不走「插件清单同步」。 */
 export const SELF_PACKAGE = '@yh4922/dsh-workspace'
@@ -181,6 +181,217 @@ export function collectProfileFiles(profileDir = webProfileDir()): Array<{ path:
     out.push({ path: `$HOME/.dsh/profiles/web/${name}`, content })
   }
   return out
+}
+
+// ---------------------------------------------------------------- 远端现状：增量 Diff 与残留清理
+
+/**
+ * 远端 profile 的当前状态（从远端 `~/.dsh/profiles/web/package.json` 解析而来）。
+ *
+ * 之所以要读远端：`dsh plugin add` 是 pnpm 直通，**每次都完整解析依赖**，哪怕包已经装好
+ * 且版本一致。插件多的时候（10+ 个，其中还有 git 源）一次「立即同步」要跑几分钟。
+ * 有了这份现状，就能把「已是最新」的包整批跳过，只对真正有差异的包调用 pnpm。
+ */
+export interface RemoteProfileState {
+  /** `dependencies` 里的包名 → 原始 spec。 */
+  dependencies: Record<string, string>
+  /** `dsh.profile.bundles` 里的包名（保序）。 */
+  bundles: string[]
+}
+
+/** 解析远端 package.json 文本；读不到 / 不是 JSON 时返回空状态。 */
+export function parseRemoteProfile(text: string): RemoteProfileState {
+  const empty: RemoteProfileState = { dependencies: {}, bundles: [] }
+  if (text.trim() === '') return empty
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return empty
+  }
+  if (parsed === null || typeof parsed !== 'object') return empty
+  const record = parsed as {
+    dependencies?: unknown
+    dsh?: { profile?: { bundles?: unknown } }
+  }
+  const dependencies: Record<string, string> = {}
+  if (record.dependencies !== null && typeof record.dependencies === 'object') {
+    for (const [name, spec] of Object.entries(record.dependencies as Record<string, unknown>)) {
+      if (typeof spec === 'string') dependencies[name] = spec
+    }
+  }
+  const rawBundles = record.dsh?.profile?.bundles
+  const bundles = Array.isArray(rawBundles) ? rawBundles.filter((item): item is string => typeof item === 'string') : []
+  return { dependencies, bundles }
+}
+
+/**
+ * 判断远端已装的 spec 与本地目标 spec 是否「等价」，等价即无需重装。
+ *
+ * 只做保守判定 —— **宁可多装一次，也不能误判成已是最新**（漏装会让远端少一个插件，
+ * 而多装一次只是慢一点）。因此：
+ * - 目标 spec 缺省（`pkg`）→ 无法比较版本，一律视为需要安装；
+ * - `github:` / `git+` / `link:` / `file:` / `npm:` / `workspace:` / `http(s)://` / 路径
+ *   这类非版本号 spec，**只有字符串完全相同**才算等价（git 源的分支可能被 force-push，
+ *   远端 lockfile 里的 commit 与本地写的分支不是同一回事，不能猜）；
+ * - 纯版本号 / 版本范围（`^1.2.3`、`~1.2`、`1.2.3`、`*`、`latest`）→ 看远端 spec
+ *   是否**满足**目标范围（远端可能被 pnpm 归一成具体版本号 `1.2.3`）。
+ */
+export function specEquivalent(remoteSpec: string | undefined, targetSpec: string | undefined): boolean {
+  if (remoteSpec === undefined || targetSpec === undefined) return false
+  const remote = remoteSpec.trim()
+  const target = targetSpec.trim()
+  if (remote === '' || target === '') return false
+  if (remote === target) return true
+  if (!isVersionRange(target) || !isVersionRange(remote)) return false
+  return satisfiesRange(remote, target)
+}
+
+/** spec 是否是「纯版本号 / 版本范围」（而非 git / 路径 / 别名协议）。 */
+export function isVersionRange(spec: string): boolean {
+  const trimmed = spec.trim()
+  if (trimmed === '') return false
+  // 任何协议前缀（`github:`、`git+https:`、`file:`、`link:`、`npm:`、`workspace:`）都不是版本号。
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false
+  if (trimmed.includes('/') || trimmed.includes('\\')) return false
+  return /^[\s]*[v=]?\s*[\d*^~<>=|.xX-]+(\s*[-|]\s*[\s\d.*^~<>=xX-]+)*$/.test(trimmed)
+}
+
+/** 从 `^1.2.3` / `~1.2` / `1.2.3` / `*` 里取出可比较的部分。 */
+function parseVersion(spec: string): { op: string; parts: number[] } | undefined {
+  const match = /^[\s]*([v=^~<>=]*)[\s]*([\d.*xX-]+)/.exec(spec.trim())
+  if (match === null) return undefined
+  const op = match[1] ?? ''
+  const raw = (match[2] ?? '').replace(/[xX*]/g, '0')
+  const parts = raw
+    .split('.')
+    .map((item) => Number.parseInt(item.replace(/[^\d]/g, ''), 10))
+    .filter((item) => Number.isFinite(item))
+  if (parts.length === 0) return undefined
+  return { op, parts }
+}
+
+/**
+ * 判断 `version` 是否满足 `range`。
+ *
+ * 只支持 npm 最常见的几种：精确、`^`、`~`、`>=` / `>` / `<=` / `<`、`*` / `latest`。
+ * 复杂范围（`||`、` - `、多个 `<` 组合）一律返回 false —— 交给「重装一次」兜底，
+ * 宁可多跑一次 pnpm 也不能因为解析不全而漏装。
+ */
+export function satisfiesRange(version: string, range: string): boolean {
+  const trimmedRange = range.trim()
+  if (trimmedRange === '' || trimmedRange === '*' || trimmedRange === 'latest' || trimmedRange === 'x') return true
+  if (/[|]/.test(trimmedRange) || /\s-\s/.test(trimmedRange)) return false
+  const left = parseVersion(trimmedRange)
+  const right = parseVersion(version)
+  if (left === undefined || right === undefined) return false
+  const cmp = compareParts(right.parts, left.parts)
+  const op = left.op
+  if (op === '^') {
+    // ^1.2.3 → >=1.2.3 <2.0.0（0.x 特殊：^0.2.3 → >=0.2.3 <0.3.0）。
+    if (cmp < 0) return false
+    const major = left.parts[0] ?? 0
+    if (major > 0) return (right.parts[0] ?? 0) === major
+    const minor = left.parts[1] ?? 0
+    if (minor > 0) return (right.parts[0] ?? 0) === 0 && (right.parts[1] ?? 0) === minor
+    return (right.parts[0] ?? 0) === 0 && (right.parts[1] ?? 0) === 0
+  }
+  if (op === '~') {
+    if (cmp < 0) return false
+    return (right.parts[0] ?? 0) === (left.parts[0] ?? 0) && (right.parts[1] ?? 0) === (left.parts[1] ?? 0)
+  }
+  if (op === '>=') return cmp >= 0
+  if (op === '>') return cmp > 0
+  if (op === '<=') return cmp <= 0
+  if (op === '<') return cmp < 0
+  if (op === '=' || op === 'v' || op === '') return cmp === 0
+  return false
+}
+
+/** 逐段比较版本号（缺失段按 0 补）。 */
+function compareParts(a: readonly number[], b: readonly number[]): number {
+  const length = Math.max(a.length, b.length)
+  for (let i = 0; i < length; i += 1) {
+    const left = a[i] ?? 0
+    const right = b[i] ?? 0
+    if (left !== right) return left < right ? -1 : 1
+  }
+  return 0
+}
+
+/** 一个待安装的插件在增量同步里的分类。 */
+export interface PluginDiff {
+  /** 远端没有 / 版本不一致，需要执行 `dsh plugin add`。 */
+  missing: PluginInstallSpec[]
+  /** 远端已有且等价，跳过（省掉一次 pnpm 解析）。 */
+  upToDate: string[]
+  /** 指向本机盘符，远端装不了。 */
+  skipped: string[]
+}
+
+/**
+ * 把本地目标清单与远端现状做差。
+ *
+ * 判定顺序：
+ * 1. `local` → `skipped`（本机路径，远端不可能存在）；
+ * 2. 远端 `dependencies` 里没有 → `missing`；
+ * 3. 有但 spec 不等价 → `missing`（用新 spec 覆盖）；
+ * 4. 否则 → `upToDate`。
+ */
+export function diffPluginSpecs(specs: readonly PluginInstallSpec[], remote: RemoteProfileState | undefined): PluginDiff {
+  const diff: PluginDiff = { missing: [], upToDate: [], skipped: [] }
+  for (const entry of specs) {
+    if (entry.local) {
+      diff.skipped.push(entry.name)
+      continue
+    }
+    const remoteSpec = remote?.dependencies[entry.name]
+    if (remoteSpec === undefined) {
+      diff.missing.push(entry)
+      continue
+    }
+    // entry.spec 缺省时（本地只写了包名）无法判断版本，保守重装。
+    if (entry.spec === undefined) {
+      diff.missing.push(entry)
+      continue
+    }
+    if (specEquivalent(remoteSpec, entry.spec)) diff.upToDate.push(entry.name)
+    else diff.missing.push(entry)
+  }
+  return diff
+}
+
+/**
+ * 计算远端需要清理的残留插件。
+ *
+ * 规则（用户确认）：**远端当前状态 vs 当前生效白名单**。
+ * 远端 `dependencies` 或 `dsh.profile.bundles` 里出现、但**不在 `targets` 内**、
+ * 且不属于核心包的，一律清理。典型场景：曾经同步过 `dsh-ops`，后来它被移出白名单，
+ * 于是永久留在远端 profile 里，每次启动都 `ERR_MODULE_NOT_FOUND`。
+ *
+ * 保护名单：
+ * - `@deepseek-ai/*`：DSH 内置 bundle，由 dsh 自己管理；
+ * - 本插件自身：由引导器单独安装，不在白名单里也不能删；
+ * - 空串 / 非包名（防御脏数据）。
+ */
+export function stalePlugins(
+  remote: RemoteProfileState | undefined,
+  targets: readonly string[],
+  options: { exclude?: readonly string[] } = {}
+): string[] {
+  if (remote === undefined) return []
+  const keep = new Set([...targets, SELF_PACKAGE, ...(options.exclude ?? [])])
+  const out = new Set<string>()
+  const consider = (name: string): void => {
+    if (name === '' || keep.has(name)) return
+    if (name.startsWith('@deepseek-ai/')) return
+    // 只清理看起来像包名的条目（防止远端文件被写坏时误删任意字符串）。
+    if (!/^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(name)) return
+    out.add(name)
+  }
+  for (const name of Object.keys(remote.dependencies)) consider(name)
+  for (const name of remote.bundles) consider(name)
+  return [...out].sort((a, b) => a.localeCompare(b))
 }
 
 /** 构造一个 PluginSyncSource（引导器消费）。 */
