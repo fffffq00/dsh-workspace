@@ -102,7 +102,8 @@ The "Connection mode" field when adding a remote workspace offers three choices:
 Notes:
 
 - One remote instance per host: every folder on the same `user@host:port` shares the same port and token
-- The first connection checks for `node` / `dsh` and installs this plugin remotely; "Sync local plugins" copies the local web profile's plugin list (Windows-only paths are filtered out)
+- The first connection provisions a **fully self-contained Node + npm + pnpm runtime** under `~/.dsh/dsh-workspace/` on the remote host (`node/`, `npm/`, `.npm-cache/`, `pnpm/`), picking linux-x64 / linux-arm64 from `uname -m`. It never probes or depends on a system, Conda or nvm `node`, and never touches the remote `~/.bashrc` / `~/.profile`; configure an HTTP proxy for hosts without outbound access
+- It then installs `dsh` (into the isolated prefix) and this plugin as needed; "Sync local plugins" copies the local web profile's plugin list (Windows-only paths are filtered out)
 - The "Remote server" tab shows the state and `localPort → remotePort`, and offers restart, remote logs and plugin sync
 - Remote state lives in `~/.dsh/remote-server.json`, logs in `~/.dsh/remote-server.log`
 - Older workspaces have no `serverMode` field and behave exactly as before

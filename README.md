@@ -102,7 +102,8 @@ dsh plugin --profile <profile> remove dsh-workspace
 要点：
 
 - 同一台主机只跑**一个**远端实例，多个目录共享同一份端口与 token（`user@host:port` 为键）
-- 首次连接会自动检测 `node` / `dsh` 并在远端安装本插件；勾选「自动同步本地插件」时会把本机 web profile 的插件清单补齐到远端（过滤掉 Windows 专属路径）
+- 首次连接会在远端 `~/.dsh/dsh-workspace/` 下装一套**完全自包含的 Node + npm + pnpm**（`node/`、`npm/`、`.npm-cache/`、`pnpm/`），按 `uname -m` 自动选 linux-x64 / linux-arm64，不探测也不依赖系统 / Conda / nvm 里的 `node`，也不改远端 `~/.bashrc` / `~/.profile`；有外网限制时请在主机配置里填 HTTP 代理
+- 随后按需安装 `dsh`（装在隔离 prefix 里）与本插件；勾选「自动同步本地插件」时会把本机 web profile 的插件清单补齐到远端（过滤掉 Windows 专属路径）
 - 工作区页面的「远端服务」页签可以看状态、`localPort → remotePort`、重启远端 Server、查看远端日志、立即同步插件
 - 远端状态记录在 `~/.dsh/remote-server.json`，日志在 `~/.dsh/remote-server.log`
 - 老工作区没有 `serverMode` 字段，行为与升级前完全一致

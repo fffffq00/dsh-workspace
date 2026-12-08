@@ -15,6 +15,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { shQuote, ok, withPath, withProxy, type RemoteShell } from './shell.js'
+import { withRuntime } from './runtime.js'
 import type { WorkspaceInstallSource } from './config.js'
 
 /** 远端暂存目录（放上传的 tarball）。 */
@@ -142,7 +143,6 @@ export interface InstallResult {
  */
 export async function installWorkspaceOnRemote(options: InstallWorkspaceOptions): Promise<InstallResult> {
   const step = (text: string): void => options.onProgress?.(text)
-  const bin = options.dshBin ?? 'dsh'
   const source = options.source
   let spec: string
   if (source.kind === 'tarball') {
@@ -161,9 +161,8 @@ export async function installWorkspaceOnRemote(options: InstallWorkspaceOptions)
   } else {
     spec = source.spec
   }
-  const command = withPath(
-    withProxy(`${shQuote(bin)} plugin --profile web add ${shQuote(spec)}`, options.proxy)
-  )
+  const bin = options.dshBin === undefined ? `"$HOME/.dsh/dsh-workspace/npm/bin/dsh"` : shQuote(options.dshBin)
+  const command = withPath(withRuntime(withProxy(`${bin} plugin --profile web add ${shQuote(spec)}`, options.proxy)))
   step('正在远端安装 dsh-workspace…')
   const result = await options.shell.run(command, { timeoutMs: 600_000, maxBytes: 512 * 1024 })
   if (!ok(result)) {

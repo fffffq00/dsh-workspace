@@ -8,7 +8,11 @@
  * 测试用内存实现（见 *.test.ts）。
  *
  * 所有命令都显式注入 PATH：SSH `exec` 不加载 .bashrc / .profile，
- * 交互式登录能用的 node / npm / dsh 在非交互通道里常常找不到。
+ * 交互式登录能用的命令在非交互通道里常常找不到。
+ *
+ * 脚本用 heredoc 经 stdin 交给远端 bash，而不是 `bash -c '<script>'`：
+ * 单引号包裹会让脚本里的 $HOME / 嵌套引号原样保留（不展开），
+ * `cat '$HOME/x'` 在远端就是一个字面量路径，必然失败。
  */
 import { execCapture } from '../sftp/exec.js'
 import type { SshConnection } from '../ssh/connection.js'
@@ -41,23 +45,42 @@ export const DEFAULT_SHELL_TIMEOUT_MS = 30_000
 export const INSTALL_TIMEOUT_MS = 600_000
 const DEFAULT_MAX_BYTES = 256 * 1024
 
+/** heredoc 结束标记：脚本内容里不可能出现这一行。 */
+const SCRIPT_EOF = '__DSHWS_REMOTE_SCRIPT__'
+
 /** POSIX shell 单引号转义。 */
 export function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
 /**
- * 非交互 SSH 会话的 PATH 补全。
+ * 非交互 SSH 会话的基础 PATH。
  *
- * 顺序：用户 bin 在前（nvm / pnpm / local 装的 node 优先于系统旧版），
- * 系统目录在后兜底。`$HOME` 由远端展开，不用本地拼接 —— 本地并不知道远端的家目录。
+ * 只用于「找系统工具」（mkdir / tar / ps / pgrep / bash 等）。
+ * **node / npm / pnpm / dsh 一律不走这里** —— 它们由 runtime.ts 的隔离运行时提供，
+ * 避免误用远端系统、Conda 或 nvm 里的旧版 Node。
  */
 export const PATH_PREAMBLE =
-  'export PATH="$HOME/.nvm/versions/node/$(ls -1 "$HOME/.nvm/versions/node" 2>/dev/null | sort -V | tail -1)/bin:$HOME/.local/share/pnpm:$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.asdf/shims:/usr/local/sbin:/usr/local/bin:/opt/conda/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'
+  'export PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'
 
-/** 把一段脚本包成「注入 PATH + bash -lc」，与交互式登录的可见环境尽量对齐。 */
+/**
+ * 把一段脚本经 stdin 交给远端 shell 执行。
+ *
+ * 用 `bash -s` + heredoc 而不是 `bash -c '...'`：
+ * heredoc 的引号版结束标记保证外层不做任何展开，内层 bash 再按正常规则展开 $HOME。
+ * 登录 shell（-l）刻意不用：它会重新加载 profile，可能把 Conda / nvm 的 node 塞回 PATH。
+ */
 export function withPath(script: string): string {
-  return `${PATH_PREAMBLE}; if command -v bash >/dev/null 2>&1; then exec bash -lc ${shQuote(script)}; else exec sh -lc ${shQuote(script)}; fi`
+  return (
+    `${PATH_PREAMBLE}; ` +
+    `if command -v bash >/dev/null 2>&1; then exec bash -s <<'${SCRIPT_EOF}'\n${script}\n${SCRIPT_EOF}\n` +
+    `else exec sh -s <<'${SCRIPT_EOF}'\n${script}\n${SCRIPT_EOF}\nfi`
+  )
+}
+
+/** 双引号形式：让远端展开 $HOME，同时防止路径被分词。仅用于我们自己的固定路径。 */
+export function dqPath(path: string): string {
+  return `"${path}"`
 }
 
 /**
@@ -68,19 +91,19 @@ export function writeFileCommand(path: string, content: string): string {
   const encoded = Buffer.from(content, 'utf8').toString('base64')
   const tmp = `${path}.tmp`
   return withPath(
-    `set -e; d=$(dirname ${shQuote(path)}); mkdir -p "$d"; chmod 700 "$d" 2>/dev/null || true; ` +
-      `printf %s ${shQuote(encoded)} | base64 -d > ${shQuote(tmp)} && chmod 600 ${shQuote(tmp)} && mv -f ${shQuote(tmp)} ${shQuote(path)}`
+    `set -e; d=$(dirname ${dqPath(path)}); mkdir -p "$d"; chmod 700 "$d" 2>/dev/null || true; ` +
+      `printf %s ${shQuote(encoded)} | base64 -d > ${dqPath(tmp)} && chmod 600 ${dqPath(tmp)} && mv -f ${dqPath(tmp)} ${dqPath(path)}`
   )
 }
 
 /** 读远端文件；不存在时 stdout 为空且 code 非 0。 */
 export function readFileCommand(path: string): string {
-  return withPath(`cat ${shQuote(path)} 2>/dev/null`)
+  return withPath(`cat ${dqPath(path)} 2>/dev/null`)
 }
 
 /** 删除远端文件（不存在也算成功）。 */
 export function removeFileCommand(path: string): string {
-  return withPath(`rm -f ${shQuote(path)}`)
+  return withPath(`rm -f ${dqPath(path)}`)
 }
 
 /** 用 bash 的 /dev/tcp 探活：不依赖 curl / nc，精简容器里也能用。 */
@@ -116,10 +139,24 @@ export function ok(result: ShellResult): boolean {
   return result.code === 0 && !result.timedOut
 }
 
+/**
+ * 代理环境变量（export 形式，供 heredoc 脚本继承）。
+ * 只作用于这一条命令，绝不写远端 dotfile。
+ */
+export function proxyEnv(proxy: string | undefined): string {
+  const value = proxy?.trim()
+  if (value === undefined || value === '') return ''
+  const quoted = shQuote(value)
+  return (
+    `export HTTP_PROXY=${quoted} HTTPS_PROXY=${quoted} ALL_PROXY=${quoted}; ` +
+    `export http_proxy=${quoted} https_proxy=${quoted} all_proxy=${quoted}; ` +
+    `export NO_PROXY=${shQuote('127.0.0.1,localhost,::1')}`
+  )
+}
+
 /** 把代理内联进单条命令（不写远端 dotfile，作用域仅限这次安装）。 */
 export function withProxy(command: string, proxy: string | undefined): string {
-  const value = proxy?.trim()
-  if (value === undefined || value === '') return command
-  const quoted = shQuote(value)
-  return `HTTP_PROXY=${quoted} HTTPS_PROXY=${quoted} ALL_PROXY=${quoted} NO_PROXY=${shQuote('127.0.0.1,localhost,::1')} ${command}`
+  const env = proxyEnv(proxy)
+  if (env === '') return command
+  return `${env}; ${command}`
 }

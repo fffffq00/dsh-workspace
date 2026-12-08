@@ -15,7 +15,8 @@ class ScriptedShell implements RemoteShell {
   async run(command: string): Promise<ShellResult> {
     this.commands.push(command)
     const base = { stdout: '', stderr: '', code: 0, timedOut: false, truncated: false }
-    if (/node -v/.test(command)) return { ...base, stdout: 'v24.9.0' }
+    if (/DSHWS_RUNTIME_PROBE/.test(command)) return { ...base, stdout: 'NODE:v24.9.0\nNPM:ok\nPNPM:ok' }
+    if (/uname -m/.test(command)) return { ...base, stdout: 'x86_64' }
     if (/--version/.test(command)) return { ...base, stdout: '0.2.2' }
     if (/command -v flock/.test(command)) return { ...base, stdout: 'YES' }
     if (/flock -n/.test(command)) return { ...base, stdout: 'LOCKED' }
@@ -125,8 +126,12 @@ describe('RemoteServerService', () => {
 
   it('引导失败进入 error 并保留可读原因（前端据此显示日志尾部）', async () => {
     const shell: RemoteShell = {
-      async run() {
-        return { stdout: 'v18.0.0', stderr: '', code: 0, timedOut: false, truncated: false }
+      async run(command) {
+        // 隔离运行时探测不到 + 架构认不出：引导必须在 check-env 阶段就明确失败。
+        const base = { stdout: '', stderr: '', code: 0, timedOut: false, truncated: false }
+        if (/DSHWS_RUNTIME_PROBE/.test(command)) return { ...base, stdout: 'NODE:missing\nNPM:missing\nPNPM:missing' }
+        if (/uname -m/.test(command)) return { ...base, stdout: 'sparc64' }
+        return base
       }
     }
     const service = new RemoteServerService({
@@ -136,10 +141,10 @@ describe('RemoteServerService', () => {
     })
     await expect(
       service.ensure({ hostId: 'h1', hostKey: 'root@h:22', config: { enabled: true, submode: 'full-proxy' } })
-    ).rejects.toThrow(/Node\.js 版本过低/)
+    ).rejects.toThrow(/无法识别远端 CPU 架构/)
     const status = service.status('root@h:22')
     expect(status?.phase).toBe('error')
-    expect(status?.lastError).toContain('Node.js 版本过低')
+    expect(status?.lastError).toContain('无法识别远端 CPU 架构')
   })
 
   it('disconnect 只断隧道，保留远端进程与端口记忆', async () => {

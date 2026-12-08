@@ -31,6 +31,14 @@ import {
   type ShellResult
 } from './shell.js'
 import {
+  installNodeScript,
+  installPnpmScript,
+  nodeArchOf,
+  parseRuntimeProbe,
+  runtimeProbeCommand,
+  withRuntime
+} from './runtime.js'
+import {
   REMOTE_LOCK_DIR,
   REMOTE_LOCK_FILE,
   REMOTE_LOG_FILE,
@@ -155,7 +163,7 @@ export class RemoteServerBootstrapper {
     const reused = await this.tryReuse(step)
     if (reused !== undefined) return { ...reused, steps }
 
-    await this.ensureNode(step)
+    await this.ensureRuntime(step)
     await this.ensureDsh(step)
     // 远端要提供 offload 端点与 Web UI，必须先装上本插件本身；失败不阻断 server 启动
     // （full-proxy 只用远端原生 dsh，缺本插件只影响 tool-offload 的端点）。
@@ -190,37 +198,107 @@ export class RemoteServerBootstrapper {
     return await this.adopt(existing, true)
   }
 
-  // ---------------------------------------------------------------- node / dsh
+  // ---------------------------------------------------------------- 隔离运行时
 
-  private async ensureNode(step: (text: string, stage?: BootstrapStage) => void): Promise<void> {
-    const result = await this.options.shell.run(withPath('node -v 2>/dev/null'), { timeoutMs: 15_000 })
-    const version = parseNodeVersion(result.stdout)
-    if (!ok(result) || version === undefined) {
-      throw new BootstrapError(
-        '远端没有可用的 node（非交互 SSH 的 PATH 里找不到）。请先在远端安装 Node.js >= 24.9.0，或在主机配置里补全 PATH。',
-        result.stderr.trim() || undefined,
-        [],
-        this.stage
+  /**
+   * 检查 / 安装 `$HOME/.dsh/dsh-workspace/` 下的自包含 Node + npm + pnpm。
+   *
+   * 刻意**不探测系统 node / npm**：远端可能是 Conda 环境、nvm 管理的多版本或系统旧版，
+   * 一旦依赖它们，dsh 就会随用户切环境而失效。这里只认自己那份运行时。
+   */
+  private async ensureRuntime(step: (text: string, stage?: BootstrapStage) => void): Promise<void> {
+    const shell = this.options.shell
+    const probe = await shell.run(withPath(runtimeProbeCommand()), { timeoutMs: 30_000 })
+    const state = ok(probe) ? parseRuntimeProbe(probe.stdout) : parseRuntimeProbe('')
+
+    if (state.nodePresent && state.npmPresent && state.pnpmPresent) {
+      const version = parseNodeVersion(state.nodeVersion ?? '')
+      if (version !== undefined && satisfiesMinNode(version)) {
+        step(`隔离运行时已就绪（node ${version.join('.')}）`, 'check-env')
+        return
+      }
+      // 版本过低：重装而不是在旧运行时上打补丁，避免半升级状态。
+      step(
+        `隔离运行时 Node 版本过低（${state.nodeVersion ?? '未知'}），将重新安装`,
+        'check-env'
       )
+    } else {
+      step('未找到隔离运行时，开始安装到 ~/.dsh/dsh-workspace/node…', 'check-env')
     }
-    const text = version.join('.')
-    if (!satisfiesMinNode(version)) {
+
+    const uname = await shell.run(withPath('uname -m 2>/dev/null || uname -p 2>/dev/null'), { timeoutMs: 15_000 })
+    const arch = nodeArchOf(ok(uname) ? uname.stdout : '')
+    if (arch === undefined) {
       throw new BootstrapError(
-        `远端 Node.js 版本过低：${text}，dsh 要求 >= 24.9.0。请升级远端 Node 后重试。`,
+        `无法识别远端 CPU 架构（uname -m = ${(ok(uname) ? uname.stdout : '').trim() || '空'}），只支持 x86_64 / aarch64。`,
         undefined,
         [],
         this.stage
       )
     }
-    step(`远端 Node.js ${text}`, 'check-env')
+
+    step(`正在下载 Node.js ${arch} 到 ~/.dsh/dsh-workspace/node…`, 'check-env')
+    const install = await shell.run(withPath(withProxy(installNodeScript(arch), this.options.config.proxy)), {
+      timeoutMs: INSTALL_TIMEOUT_MS,
+      maxBytes: 512 * 1024
+    })
+    if (!ok(install)) {
+      throw new BootstrapError(
+        '远端安装隔离 Node 运行时失败。若这台机器没有外网，请在主机配置里填写 HTTP 代理后再试。',
+        tailLines(`${install.stdout}\n${install.stderr}`, 30),
+        [],
+        this.stage
+      )
+    }
+    const installedVersion = parseNodeVersion(install.stdout)
+    if (installedVersion === undefined) {
+      throw new BootstrapError(
+        'Node 运行时装好了，但读不到版本号（解压可能不完整）。请删除远端 ~/.dsh/dsh-workspace/node 后重试。',
+        tailLines(`${install.stdout}\n${install.stderr}`, 30),
+        [],
+        this.stage
+      )
+    }
+    if (!satisfiesMinNode(installedVersion)) {
+      throw new BootstrapError(
+        `下载到的 Node 版本过低：${installedVersion.join('.')}，dsh 要求 >= 24.9.0。`,
+        undefined,
+        [],
+        this.stage
+      )
+    }
+    step(`Node.js ${installedVersion.join('.')} 已就位，正在安装 pnpm…`, 'check-env')
+
+    const pnpm = await shell.run(withPath(withProxy(installPnpmScript(), this.options.config.proxy)), {
+      timeoutMs: INSTALL_TIMEOUT_MS,
+      maxBytes: 512 * 1024
+    })
+    if (!ok(pnpm)) {
+      throw new BootstrapError(
+        '在隔离运行时里安装 pnpm 失败（npm registry 不可达时请填写代理）。',
+        tailLines(`${pnpm.stdout}\n${pnpm.stderr}`, 30),
+        [],
+        this.stage
+      )
+    }
+    step(`隔离运行时就绪（node ${installedVersion.join('.')}，pnpm ${pnpm.stdout.trim().split('\n').pop() ?? '?'}）`, 'check-env')
   }
 
+  /**
+   * dsh 可执行文件的 shell 表达式。
+   *
+   * 默认指向隔离 prefix 里的那份（`npm install -g` 落在 NPM_CONFIG_PREFIX/bin），
+   * 而不是裸 `dsh`：裸名要靠 PATH 解析，一旦某个上层脚本没注入运行时环境，
+   * 就会静默用到远端系统里另一份 dsh（版本、插件目录全不对）。
+   */
   private dshBin(): string {
-    return this.options.config.dshBin ?? 'dsh'
+    const custom = this.options.config.dshBin
+    if (custom !== undefined) return shQuote(custom)
+    return `"$HOME/.dsh/dsh-workspace/npm/bin/dsh"`
   }
 
   private async dshVersion(): Promise<string | undefined> {
-    const result = await this.options.shell.run(withPath(`${shQuote(this.dshBin())} --version 2>/dev/null`), {
+    const result = await this.options.shell.run(withPath(withRuntime(`${this.dshBin()} --version 2>/dev/null`)), {
       timeoutMs: 20_000
     })
     if (!ok(result)) return undefined
@@ -234,12 +312,13 @@ export class RemoteServerBootstrapper {
       step(`远端 dsh 已安装（${existing}）`, 'install-dsh')
       return
     }
-    const command = this.options.config.installCommand ?? 'npm install -g @deepseek-ai/dsh'
+    // 默认安装命令写死用隔离 prefix 里的 npm，保证 dsh 装进 ~/.dsh/dsh-workspace/npm/bin。
+    const command = this.options.config.installCommand ?? `npm install -g @deepseek-ai/dsh`
     step(`远端未找到 dsh，开始安装：${command}`, 'install-dsh')
-    const result = await this.options.shell.run(withPath(withProxy(command, this.options.config.proxy)), {
-      timeoutMs: INSTALL_TIMEOUT_MS,
-      maxBytes: 512 * 1024
-    })
+    const result = await this.options.shell.run(
+      withPath(withRuntime(withProxy(command, this.options.config.proxy))),
+      { timeoutMs: INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
+    )
     if (!ok(result)) {
       throw new BootstrapError(
         '远端安装 dsh 失败。若这台机器没有外网，请在主机配置里填写 HTTP 代理，或改为离线安装后再试。',
@@ -251,7 +330,7 @@ export class RemoteServerBootstrapper {
     const version = await this.dshVersion()
     if (version === undefined) {
       throw new BootstrapError(
-        'dsh 安装命令返回成功，但仍无法执行 dsh --version（可能是 PATH 未生效或全局 bin 目录不在 PATH）。',
+        'dsh 安装命令返回成功，但仍无法执行 dsh --version（隔离 prefix 的 bin 里没有 dsh）。',
         tailLines(`${result.stdout}\n${result.stderr}`, 30),
         [],
         this.stage
@@ -277,7 +356,7 @@ export class RemoteServerBootstrapper {
       const list = packages.map(shQuote).join(' ')
       step(`同步 ${packages.length} 个插件到远端：${packages.join(', ')}`, 'sync-plugins')
       const result = await this.options.shell.run(
-        withPath(withProxy(`${shQuote(this.dshBin())} plugin --profile web add ${list}`, this.options.config.proxy)),
+        withPath(withRuntime(withProxy(`${this.dshBin()} plugin --profile web add ${list}`, this.options.config.proxy))),
         { timeoutMs: INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
       )
       if (!ok(result)) {
@@ -444,7 +523,7 @@ export class RemoteServerBootstrapper {
 
   /** 拉起守护进程：脱离终端、日志落盘、stdin 关闭（三者缺一都会让 SSH 通道挂住）。 */
   private async launch(step: (text: string, stage?: BootstrapStage) => void, port: number, offloadToken: string): Promise<void> {
-    const bin = shQuote(this.dshBin())
+    const bin = this.dshBin()
     const portArg = port === 0 ? '' : ` --port ${port}`
     // 守护进程绝不能带 HTTP_PROXY：它要回环请求自己（插件端点、健康检查），
     // 走代理会绕出去甚至被拒绝。显式 NO_PROXY 兜住继承来的环境变量。
@@ -461,7 +540,8 @@ export class RemoteServerBootstrapper {
       `else nohup ${bin} web --no-open --host 127.0.0.1${portArg} >> ${REMOTE_LOG_FILE} 2>&1 < /dev/null & fi; ` +
       `echo $!`
     step('正在拉起远端 dsh web（setsid + nohup）…', 'launch')
-    const result = await this.options.shell.run(withPath(script), { timeoutMs: 60_000 })
+    // 隔离运行时的 PATH 必须带进守护进程：否则 dsh 自己去 spawn node 时找不到解释器。
+    const result = await this.options.shell.run(withPath(withRuntime(script)), { timeoutMs: 60_000 })
     if (!ok(result)) {
       throw new BootstrapError('拉起远端 dsh web 失败。', tailLines(`${result.stdout}\n${result.stderr}`, 30), [], this.stage)
     }

@@ -241,24 +241,171 @@ describe('状态文件与僵尸进程判定', () => {
 
 describe('引导器', () => {
   const baseConfig = { enabled: true, submode: 'full-proxy' as const }
+  /** 隔离运行时探针的输出（node + npm + pnpm 都就绪）。 */
+  const RUNTIME_OK = 'NODE:v24.9.0\nNPM:ok\nPNPM:ok'
 
-  it('Node 版本过低时直接报错，不尝试拉起', async () => {
-    const shell = new FakeShell().on(/node -v/, { stdout: 'v18.20.0' })
-    const bootstrapper = new RemoteServerBootstrapper({ hostKey: 'root@h:22', config: baseConfig, shell })
-    await expect(bootstrapper.ensure()).rejects.toBeInstanceOf(BootstrapError)
-    await expect(bootstrapper.ensure()).rejects.toThrow(/Node\.js 版本过低/)
-    expect(shell.ran(/dsh web/)).toBe(false)
+  it('隔离运行时已存在时跳过安装（不下载 Node、不装 pnpm）', async () => {
+    const shell = new FakeShell()
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
+      .on(/--version/, { stdout: '0.2.2' })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/pgrep -f/, { stdout: '42' })
+      .on(/setsid nohup/, { stdout: '42' })
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      sleep: async () => undefined
+    })
+    const result = await bootstrapper.ensure()
+    expect(result.remotePort).toBe(23456)
+    // 关键：完全没有走下载 / 解压 / 装 pnpm 的路径
+    expect(shell.ran(/nodejs\.org\/dist/)).toBe(false)
+    expect(shell.ran(/tar -xzf/)).toBe(false)
+    expect(shell.ran(/npm install -g --prefix/)).toBe(false)
+    expect(shell.ran(/uname -m/)).toBe(false)
   })
 
-  it('缺少 node 时给出可操作提示', async () => {
-    const shell = new FakeShell().on(/node -v/, { stdout: '', code: 127 })
+  it('隔离运行时缺失时自动下载安装到 ~/.dsh/dsh-workspace/node 并装 pnpm', async () => {
+    const shell = new FakeShell()
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: 'NODE:missing\nNPM:missing\nPNPM:missing' })
+      .on(/uname -m/, { stdout: 'x86_64\n' })
+      .on(/nodejs\.org\/dist/, { stdout: 'v24.9.0\n' })
+      .on(/npm install -g --prefix/, { stdout: 'added 1 package' })
+      .on(/pnpm"? --version/, { stdout: '10.2.0\n' })
+      .on(/--version/, { stdout: '0.2.2' })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/pgrep -f/, { stdout: '42' })
+      .on(/setsid nohup/, { stdout: '42' })
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      sleep: async () => undefined
+    })
+    await bootstrapper.ensure()
+    // 下载脚本：按 uname 选 linux-x64，解压到临时目录后原子 mv 到 node/
+    const download = shell.commands.find((c) => /nodejs\.org\/dist/.test(c)) ?? ''
+    expect(download).toContain('linux-x64')
+    expect(download).toContain('$HOME/.dsh/dsh-workspace')
+    expect(download).toContain('mv "$dir" "$root/node"')
+    // pnpm 用隔离 npm 装进 PNPM_HOME
+    const pnpm = shell.commands.find((c) => /npm install -g --prefix/.test(c)) ?? ''
+    expect(pnpm).toContain('$PNPM_HOME')
+    expect(pnpm).toContain('PNPM_HOME="$root/pnpm"') // runtime 环境注入
+  })
+
+  it('aarch64 主机下载 linux-arm64', async () => {
+    const shell = new FakeShell()
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: 'NODE:missing\nNPM:missing\nPNPM:missing' })
+      .on(/uname -m/, { stdout: 'aarch64\n' })
+      .on(/nodejs\.org\/dist/, { stdout: 'v24.9.0\n' })
+      .on(/--version/, { stdout: '0.2.2' })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/pgrep -f/, { stdout: '42' })
+      .on(/setsid nohup/, { stdout: '42' })
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      sleep: async () => undefined
+    })
+    await bootstrapper.ensure()
+    expect(shell.commands.find((c) => /nodejs\.org\/dist/.test(c))).toContain('linux-arm64')
+  })
+
+  it('架构无法识别时明确报错，不盲装', async () => {
+    const shell = new FakeShell()
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: 'NODE:missing\nNPM:missing\nPNPM:missing' })
+      .on(/uname -m/, { stdout: 'riscv64\n' })
     const bootstrapper = new RemoteServerBootstrapper({ hostKey: 'root@h:22', config: baseConfig, shell })
-    await expect(bootstrapper.ensure()).rejects.toThrow(/没有可用的 node/)
+    await expect(bootstrapper.ensure()).rejects.toThrow(/无法识别远端 CPU 架构/)
+    expect(shell.ran(/nodejs\.org\/dist/)).toBe(false)
+  })
+
+  it('隔离运行时版本过低时重新安装', async () => {
+    const shell = new FakeShell()
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: 'NODE:v20.11.0\nNPM:ok\nPNPM:ok' })
+      .on(/uname -m/, { stdout: 'x86_64' })
+      .on(/nodejs\.org\/dist/, { stdout: 'v24.9.0\n' })
+      .on(/--version/, { stdout: '0.2.2' })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/pgrep -f/, { stdout: '42' })
+      .on(/setsid nohup/, { stdout: '42' })
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      sleep: async () => undefined
+    })
+    await bootstrapper.ensure()
+    expect(shell.ran(/nodejs\.org\/dist/)).toBe(true)
+  })
+
+  it('安装命令与插件同步都走隔离运行时的 PATH 与 prefix', async () => {
+    // dsh 的 --version：装之前查不到，装之后才有。用计数器模拟，避免 getter 自引用。
+    let dshInstalled = false
+    const shell: FakeShell = new FakeShell()
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: 'NODE:missing\nNPM:missing\nPNPM:missing' })
+      .on(/uname -m/, { stdout: 'x86_64' })
+      .on(/nodejs\.org\/dist/, { stdout: 'v24.9.0\n' })
+      .on(/npm install -g --prefix/, { stdout: 'added 1 package' })
+      .on(/npm install -g @deepseek-ai\/dsh/, { stdout: 'added 1 package' })
+      .on(/--version/, { stdout: '', code: 127 })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/pgrep -f/, { stdout: '42' })
+      .on(/setsid nohup/, { stdout: '42' })
+    // 安装命令执行后，后续 --version 才返回版本。
+    const run = shell.run.bind(shell)
+    shell.run = async (command: string): Promise<ShellResult> => {
+      const result = await run(command)
+      if (/npm install -g @deepseek-ai\/dsh/.test(command)) dshInstalled = true
+      if (dshInstalled && /--version/.test(command)) {
+        return { ...result, stdout: '0.2.2', code: 0 }
+      }
+      return result
+    }
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      sleep: async () => undefined
+    })
+    await bootstrapper.ensure()
+    const install = shell.commands.find((c) => /npm install -g @deepseek-ai\/dsh/.test(c)) ?? ''
+    expect(install).toContain('NPM_CONFIG_PREFIX')
+    expect(install).toContain('$DSHWS_RUNTIME_ROOT/node/bin')
+    // dsh 的版本查询 / 启动都用隔离 prefix 里的绝对路径，不依赖 PATH 里的裸 dsh
+    expect(shell.ran(/\$HOME\/\.dsh\/dsh-workspace\/npm\/bin\/dsh/)).toBe(true)
+    // 拉起守护进程时也带隔离 PATH；且显式 NO_PROXY，避免回环请求被代理绕出去
+    const launch = shell.commands.find((c) => /setsid nohup/.test(c)) ?? ''
+    expect(launch).toContain('$DSHWS_RUNTIME_ROOT/node/bin')
+    expect(launch).toMatch(/NO_PROXY="?127\.0\.0\.1,localhost/)
   })
 
   it('dsh 缺失时自动安装并校验版本', async () => {
     const shell = new FakeShell()
-      .on(/node -v/, { stdout: 'v24.9.0' })
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
       // 第一次查版本失败，安装后再查成功
       .on(/--version/, { stdout: '', code: 127 })
       .on(/npm install -g/, { stdout: 'added 1 package' })
@@ -271,7 +418,7 @@ describe('引导器', () => {
   it('已安装时跳过安装，并复用健康进程', async () => {
     const state = { pid: 777, port: 23456, token: 'tok', startedAt: 'x', hostKey: 'root@h:22' }
     const shell = new FakeShell()
-      .on(/node -v/, { stdout: 'v24.9.0' })
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
       .on(/--version/, { stdout: '0.2.2' })
       .on(/command -v flock/, { stdout: 'YES' })
       .on(/flock -n/, { stdout: 'LOCKED' })
@@ -289,7 +436,7 @@ describe('引导器', () => {
     const stale = { pid: 777, port: 23456, token: 'old', startedAt: 'x', hostKey: 'root@h:22' }
     let logRead = 0
     const shell = new FakeShell()
-      .on(/node -v/, { stdout: 'v24.9.0' })
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
       .on(/--version/, { stdout: '0.2.2' })
       .on(/command -v flock/, { stdout: 'YES' })
       .on(/flock -n/, { stdout: 'LOCKED' })
@@ -322,7 +469,7 @@ describe('引导器', () => {
 
   it('启动超时把最后 30 行日志抛给前端', async () => {
     const shell = new FakeShell()
-      .on(/node -v/, { stdout: 'v24.9.0' })
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
       .on(/--version/, { stdout: '0.2.2' })
       .on(/command -v flock/, { stdout: 'NO' })
       .on(/mkdir .*lock\.d/, { stdout: 'LOCKED' })
@@ -344,7 +491,7 @@ describe('引导器', () => {
 
   it('无 flock 时降级为 mkdir 原子目录锁，并在结束后清理', async () => {
     const shell = new FakeShell()
-      .on(/node -v/, { stdout: 'v24.9.0' })
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
       .on(/--version/, { stdout: '0.2.2' })
       .on(/command -v flock/, { stdout: 'NO' })
       .on(/mkdir .*remote-server\.lock\.d/, { stdout: 'LOCKED' })
@@ -379,8 +526,8 @@ describe('引导器', () => {
     })
     const result = await bootstrapper.ensure()
     expect(result).toMatchObject({ remotePort: 23456, token: 't', reused: true })
-    // 安装阶段全跳过：不查 node、不查 dsh、不加锁
-    expect(shell.ran(/node -v/)).toBe(false)
+    // 安装阶段全跳过：不探运行时、不查 dsh、不加锁
+    expect(shell.ran(/DSHWS_RUNTIME_PROBE/)).toBe(false)
     expect(shell.ran(/--version/)).toBe(false)
     expect(shell.ran(/flock -n|mkdir .*lock\.d/)).toBe(false)
     expect(progress).toContainEqual({ progress: 80, stage: 'reuse' })
@@ -389,7 +536,7 @@ describe('引导器', () => {
   it('状态文件属于别的主机时忽略并重新引导', async () => {
     const foreign = { pid: 9, port: 23456, token: 't', startedAt: 'x', hostKey: 'other@host:22' }
     const shell = new FakeShell()
-      .on(/node -v/, { stdout: 'v24.9.0' })
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
       .on(/--version/, { stdout: '0.2.2' })
       .on(/command -v flock/, { stdout: 'YES' })
       .on(/flock -n/, { stdout: 'LOCKED' })

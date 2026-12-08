@@ -1,0 +1,180 @@
+/*
+ * @Description: 远端隔离运行时（自带的 Node + npm + pnpm），完全不依赖系统 / Conda / nvm
+ * @Author: YangHeng
+ * @FilePath: /dsh-workspace/src/remote-server/runtime.ts
+ *
+ * 为什么自带一套 Node：
+ * 远端常是共享 GPU 机器或精简容器，系统 node 可能是 14/16，Conda 环境里又各有一份，
+ * nvm 的版本随用户切换而变。引导器一旦依赖它们，就会出现「今天能装、明天 PATH 一变就挂」。
+ * 所以这里在 `$HOME/.dsh/dsh-workspace/` 下维护一份自包含运行时：
+ *
+ *   node/            Node 官方 linux-x64 / linux-arm64 发行版（bin/node、bin/npm、bin/npx）
+ *   npm/             NPM_CONFIG_PREFIX：全局包装在这里，bin 在 npm/bin
+ *   .npm-cache/      NPM_CONFIG_CACHE：缓存不落到用户共享目录
+ *   pnpm/            PNPM_HOME：pnpm 本体与它装的全局包
+ *   tmp/             下载解压的临时目录（原子 rename 之前的中转站）
+ *
+ * 这些路径全部用远端 `$HOME` 展开，本地不做任何假设。
+ */
+
+/** 运行时根目录（远端，含 `$HOME`，由远端 shell 展开）。 */
+export const RUNTIME_ROOT = '$HOME/.dsh/dsh-workspace'
+export const RUNTIME_NODE_DIR = `${RUNTIME_ROOT}/node`
+export const RUNTIME_NPM_DIR = `${RUNTIME_ROOT}/npm`
+export const RUNTIME_NPM_CACHE = `${RUNTIME_ROOT}/.npm-cache`
+export const RUNTIME_PNPM_HOME = `${RUNTIME_ROOT}/pnpm`
+export const RUNTIME_TMP_DIR = `${RUNTIME_ROOT}/tmp`
+
+/** 隔离运行时的可执行文件路径（远端，含 `$HOME`）。 */
+export const RUNTIME_NODE_BIN = `${RUNTIME_NODE_DIR}/bin/node`
+export const RUNTIME_NPM_BIN = `${RUNTIME_NODE_DIR}/bin/npm`
+export const RUNTIME_NPX_BIN = `${RUNTIME_NODE_DIR}/bin/npx`
+export const RUNTIME_PNPM_BIN = `${RUNTIME_PNPM_HOME}/bin/pnpm`
+
+/** Node 官方发行版的下载源（只取 latest-v24.x，避免硬编码具体小版本）。 */
+export const NODE_DIST_BASE = 'https://nodejs.org/dist/latest-v24.x'
+
+/**
+ * 运行时环境变量（POSIX shell，export 形式）。
+ *
+ * 顺序很重要：`node/bin` 与 `npm/bin` 必须排在 PATH 最前，
+ * 这样 `npm install -g` 装出来的 `dsh` 也在隔离 prefix 里，而不是写进系统目录。
+ */
+export function runtimeEnv(): string {
+  return [
+    `export DSHWS_RUNTIME_ROOT="$HOME/.dsh/dsh-workspace"`,
+    `export NPM_CONFIG_PREFIX="$DSHWS_RUNTIME_ROOT/npm"`,
+    `export NPM_CONFIG_CACHE="$DSHWS_RUNTIME_ROOT/.npm-cache"`,
+    `export NPM_CONFIG_UPDATE_NOTIFIER=false`,
+    `export NPM_CONFIG_FUND=false`,
+    `export PNPM_HOME="$DSHWS_RUNTIME_ROOT/pnpm"`,
+    `export PATH="$DSHWS_RUNTIME_ROOT/node/bin:$DSHWS_RUNTIME_ROOT/npm/bin:$DSHWS_RUNTIME_ROOT/pnpm:$PATH"`
+  ].join('; ')
+}
+
+/** 只用于「找系统工具」的 PATH（安装 Node 之前、下载解压阶段用）。 */
+export function systemPathEnv(): string {
+  return 'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'
+}
+
+/** 把隔离运行时环境注入一段脚本（不带代理）。 */
+export function withRuntime(script: string): string {
+  return `${runtimeEnv()}; ${script}`
+}
+
+/**
+ * 根据 `uname -m` 的输出判断 Node 官方发行版的架构标识。
+ * 认不出来时返回 undefined（调用方给出可读错误，而不是瞎猜一个装上去）。
+ */
+export function nodeArchOf(uname: string): 'x64' | 'arm64' | undefined {
+  const text = uname.trim().toLowerCase()
+  if (text === '' ) return undefined
+  // uname -m 的常见取值：x86_64 / amd64 / aarch64 / arm64 / armv7l
+  if (text === 'x86_64' || text === 'amd64' || text === 'x64') return 'x64'
+  if (text === 'aarch64' || text === 'arm64') return 'arm64'
+  return undefined
+}
+
+/** Node 发行版 tarball 的文件名（version 形如 `v24.9.0`）。 */
+export function nodeTarballName(arch: 'x64' | 'arm64', version: string): string {
+  return `node-${version}-linux-${arch}.tar.gz`
+}
+
+/** 下载 URL。 */
+export function nodeDownloadUrl(arch: 'x64' | 'arm64', version: string): string {
+  return `${NODE_DIST_BASE}/${nodeTarballName(arch, version)}`
+}
+
+/** 远端探针：隔离运行时是否已就绪（node + npm + pnpm 三者都在且可执行）。 */
+export function runtimeProbeCommand(): string {
+  return [
+    `# DSHWS_RUNTIME_PROBE`,
+    `n="$HOME/.dsh/dsh-workspace/node/bin/node"`,
+    `m="$HOME/.dsh/dsh-workspace/node/bin/npm"`,
+    `p="$HOME/.dsh/dsh-workspace/pnpm/bin/pnpm"`,
+    `if [ -x "$n" ]; then echo "NODE:$("$n" -v 2>/dev/null)"; else echo "NODE:missing"; fi`,
+    `if [ -x "$m" ]; then echo "NPM:ok"; else echo "NPM:missing"; fi`,
+    `if [ -x "$p" ]; then echo "PNPM:ok"; else echo "PNPM:missing"; fi`
+  ].join('\n')
+}
+
+export interface RuntimeProbe {
+  nodeVersion: string | undefined
+  nodePresent: boolean
+  npmPresent: boolean
+  pnpmPresent: boolean
+}
+
+/** 解析 runtimeProbeCommand 的输出。 */
+export function parseRuntimeProbe(stdout: string): RuntimeProbe {
+  const map = new Map<string, string>()
+  for (const line of stdout.replace(/\r\n/g, '\n').split('\n')) {
+    const index = line.indexOf(':')
+    if (index <= 0) continue
+    map.set(line.slice(0, index).trim(), line.slice(index + 1).trim())
+  }
+  const node = map.get('NODE')
+  const present = node !== undefined && node !== 'missing' && node !== ''
+  return {
+    nodeVersion: present ? node : undefined,
+    nodePresent: present,
+    npmPresent: map.get('NPM') === 'ok',
+    pnpmPresent: map.get('PNPM') === 'ok'
+  }
+}
+
+/**
+ * 安装 Node 到隔离目录的脚本。
+ *
+ * 三个要点：
+ * 1. 下载到 `tmp/` 下的唯一目录，解压完再 `mv` 到 `node`：中断只会留下 tmp 垃圾，
+ *    绝不会出现「node 目录存在但 bin/node 是半截」这种最难查的状态。
+ * 2. 下载优先 curl，其次 wget；两者都没有就明确报错（比静默失败好排查）。
+ * 3. 版本号从官方 `latest-v24.x` 目录列表里解析，避免把 v24.9.0 写死。
+ *
+ * 代理由调用方用 withProxy 包在这段脚本外层（只作用于下载这一次）。
+ */
+export function installNodeScript(arch: 'x64' | 'arm64'): string {
+  const distUrl = `${NODE_DIST_BASE}/`
+  return [
+    `set -e`,
+    `root="$HOME/.dsh/dsh-workspace"`,
+    `mkdir -p "$root/tmp"`,
+    `tmp="$root/tmp/node-$$"`,
+    `rm -rf "$tmp"; mkdir -p "$tmp"`,
+    `trap 'rm -rf "$tmp"' EXIT`,
+    `if command -v curl >/dev/null 2>&1; then fetch() { curl -fsSL "$1"; }; dl() { curl -fsSL -o "$2" "$1"; }; ` +
+      `elif command -v wget >/dev/null 2>&1; then fetch() { wget -qO- "$1"; }; dl() { wget -qO "$2" "$1"; }; ` +
+      `else echo "NO_DOWNLOADER" >&2; exit 12; fi`,
+    `file=$(fetch '${distUrl}' | grep -o "node-v24\\.[0-9]*\\.[0-9]*-linux-${arch}\\.tar\\.gz" | head -1)`,
+    `if [ -z "$file" ]; then echo "NO_ARTIFACT" >&2; exit 13; fi`,
+    `echo "正在下载 $file" >&2`,
+    `dl '${distUrl}'"$file" "$tmp/node.tar.gz"`,
+    `tar -xzf "$tmp/node.tar.gz" -C "$tmp"`,
+    `dir=$(find "$tmp" -maxdepth 1 -type d -name 'node-v*' | head -1)`,
+    `if [ ! -x "$dir/bin/node" ]; then echo "BAD_ARCHIVE" >&2; exit 14; fi`,
+    `rm -rf "$root/node.old"`,
+    `if [ -e "$root/node" ]; then mv "$root/node" "$root/node.old"; fi`,
+    `mv "$dir" "$root/node"`,
+    `rm -rf "$root/node.old"`,
+    `"$root/node/bin/node" -v`
+  ].join('\n')
+}
+
+/** 用隔离的 npm 装 pnpm 到 PNPM_HOME 的脚本。 */
+export function installPnpmScript(): string {
+  return [
+    `set -e`,
+    `root="$HOME/.dsh/dsh-workspace"`,
+    `export NPM_CONFIG_PREFIX="$root/npm"`,
+    `export NPM_CONFIG_CACHE="$root/.npm-cache"`,
+    `export NPM_CONFIG_UPDATE_NOTIFIER=false`,
+    `export NPM_CONFIG_FUND=false`,
+    // pnpm 本体与它装的全局包都落在 PNPM_HOME，与 npm 的 prefix 分开，互不覆盖。
+    `export PNPM_HOME="$root/pnpm"`,
+    `export PATH="$root/node/bin:$root/npm/bin:$PATH"`,
+    `npm install -g --prefix "$PNPM_HOME" pnpm`,
+    `if [ ! -x "$PNPM_HOME/bin/pnpm" ]; then echo "PNPM_MISSING" >&2; exit 15; fi`,
+    `"$PNPM_HOME/bin/pnpm" --version`
+  ].join('\n')
+}
