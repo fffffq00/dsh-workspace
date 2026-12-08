@@ -90,6 +90,8 @@ export interface WorkspaceRuntime {
    * 它持有 SSH 拨号与长驻定时器，测试用替身或干脆不装（老工作区完全不受影响）。
    */
   remoteServer?: RemoteServerHost
+  /** 远端工具归属索引（仅当本进程被赋予 offload 令牌时存在）。 */
+  toolOwners?: import('./remote-server/tool-owner.js').ToolOwnerIndex
   /** 按 hostId 解析出可连接目标（套用分组继承、展开跳板链、按需解密凭据）。 */
   resolveHost(hostId: string): ResolvedTarget
   /** 释放全部资源（终端、文件会话、连接池、内存中的密钥）。 */

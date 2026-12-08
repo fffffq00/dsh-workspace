@@ -230,6 +230,35 @@ export function apply(ctx: Context, config: PluginConfig): void {
   }).inject.bind(ctx)
   inject(['webServer'], (sub) => mountTerminalSocket(sub, runtime))
 
+  // 远端工具卸载：本进程若被引导器赋予了 offload 令牌，就要回答「这个工具属于哪个插件」。
+  // 归因补丁（tool-owner.ts）只对**装补丁之后**注册的工具生效，而 dsh-code-index /
+  // dsh-code-graph 这类插件可能比我们更早 apply，所以补丁必须在 apply 最前面装，
+  // 不能像最初那样等 webServer 就绪再装（那样它们早已注册完，全部归因成 unknown）。
+  // tools 服务万一还没就绪，用 inject 在它出现的第一时间补装一次。
+  const offloadToken = process.env.DSHWS_OFFLOAD_TOKEN?.trim() ?? ''
+  if (offloadToken !== '') {
+    const installToolOwner = (target: Context): void => {
+      if (runtime.toolOwners !== undefined) return
+      try {
+        const toolsService = getService(target, 'tools')
+        if (typeof toolsService !== 'object' || toolsService === null) return
+        const index = createToolOwnerIndex(toolsService)
+        runtime.toolOwners = index
+        if (!index.active) {
+          log.warn('', 'remote-server', '工具归属补丁未生效：远端工具将全部按「未知插件」上报（默认启用）。')
+        }
+      } catch {
+        // tools 服务还没就绪：等 inject 回调再装。
+      }
+    }
+    installToolOwner(ctx)
+    inject(['tools'], (sub) => installToolOwner(sub))
+    ctx.effect(() => () => {
+      runtime.toolOwners?.dispose()
+      runtime.toolOwners = undefined
+    }, 'dsh-workspace: tool owner index')
+  }
+
   // 宿主可选服务：插件管理器（自更新）与会话（本地文件管理按会话取工作区根目录）。
   // 放进 inject 子作用域：服务不存在时对应功能提示不可用，不影响其余部分。
   inject(['pluginManager'], (sub) => {
@@ -698,23 +727,9 @@ function mountTerminalSocket(ctx: Context, runtime: WorkspaceRuntime): void {
   }
 
   // 本进程若运行在远端、且被引导器赋予了 offload 令牌，就暴露工具端点供本地插件拉取。
+  // 归属索引已在 apply 顶部装好（见 installToolOwner），这里只挂路由。
   const offloadToken = process.env.DSHWS_OFFLOAD_TOKEN?.trim() ?? ''
   if (offloadToken !== '') {
-    // 工具 → 插件归属索引：/list 要告诉本地「这个工具属于哪个插件」，
-    // 本地才能按工作区过滤。归因失败的工具不带 pluginName（上层按默认启用处理）。
-    let toolOwners: ReturnType<typeof createToolOwnerIndex> | undefined
-    try {
-      const toolsService = getService(ctx, 'tools')
-      if (typeof toolsService === 'object' && toolsService !== null) {
-        toolOwners = createToolOwnerIndex(toolsService)
-        if (!toolOwners.active) {
-          runtime.log.warn('', 'remote-server', '工具归属补丁未生效：远端工具将全部按「未知插件」上报（默认启用）。')
-        }
-      }
-    } catch {
-      // tools 服务还没就绪：不归因，端点仍可用。
-    }
-    ctx.effect(() => () => toolOwners?.dispose(), 'dsh-workspace: tool owner index')
     ctx.effect(
       () =>
         face.webServer.register({
@@ -729,7 +744,7 @@ function mountTerminalSocket(ctx: Context, runtime: WorkspaceRuntime): void {
                 return undefined
               }
             },
-            ...(toolOwners === undefined ? {} : { ownerOf: (name: string) => toolOwners?.ownerOf(name) }),
+            ...(runtime.toolOwners === undefined ? {} : { ownerOf: (name: string) => runtime.toolOwners?.ownerOf(name) }),
             log: (message: string, detail?: string) => runtime.log.warn('', 'remote-server', message, detail)
           })
         }),
