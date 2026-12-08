@@ -1,14 +1,16 @@
 /*
- * @Description: 「插件」标签页 —— 主机按需同步白名单 + 工作区插件启用开关
+ * @Description: 「插件」标签页 —— 按远程主机管理插件同步清单
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/client/page/PluginsPane.tsx
  *
- * 布局对齐「记忆」标签页：左侧工作区树，右侧分区卡片。
+ * 对齐 VS Code Remote-SSH 的分层心智模型：**插件是主机级的**。
  *
- * 两层的职责严格分开：
- *   - 上半部分写**主机级**白名单（`sync-plugins-config`）：决定远端装哪些插件。
- *   - 下半部分写**工作区级**禁用列表（`workspace-plugins`）：决定本地注册哪些远端工具。
- * 远端进程完全不知道工作区开关，所以切换开关即时生效、不需要重启。
+ * 一台远程主机只跑一个远端 DSH 进程、只装一份插件，所以这里的左侧列表是「远程主机」
+ * （如 `root@10.7.30.150:32093`），右侧只维护该主机的同步清单与增量同步。
+ * 工作区级插件开关的数据结构（`disabledPlugins`）保留在绑定里，但界面不开放入口 ——
+ * 同一主机的多个工作区共享同一个进程，按工作区屏蔽插件在现有 DSH 加载模型下不可靠：
+ * 插件在进程启动时就已注册，工作区级屏蔽只能做到「本地不转发这些工具」，
+ * 而用户看到的会是「工具莫名消失」。所以开关只在主机维度提供。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -16,7 +18,7 @@ import type { Translate } from '../context.js'
 import type { WorkspaceApi } from '../api.js'
 import type { RemotePluginsView, RemoteServerStatusView } from '../../wire/remote-server.js'
 import type { RemoteWorkspaceView } from '../../wire/dto.js'
-import { isChecked, localOnlyReasonOf, setAllPlugins, splitGroups, toggleDisabled, toggleExclude, togglePlugin, whitelistState } from '../workspace/plugin-view.js'
+import { groupHosts, isChecked, localOnlyReasonOf, setAllPlugins, toggleExclude, togglePlugin, whitelistState } from '../workspace/plugin-view.js'
 
 export interface PluginsPaneProps {
   t: Translate
@@ -28,6 +30,7 @@ export interface PluginsPaneProps {
 export function PluginsPane(props: PluginsPaneProps) {
   const { t, call } = props
   const [workspaces, setWorkspaces] = useState<RemoteWorkspaceView[]>([])
+  const [statuses, setStatuses] = useState<RemoteServerStatusView[]>([])
   const [active, setActive] = useState<string | null>(null)
   const [view, setView] = useState<RemotePluginsView | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -37,20 +40,21 @@ export function PluginsPane(props: PluginsPaneProps) {
   /** 同步失败原因：留在页面顶部，直到用户下次点同步或手动关闭。 */
   const [syncError, setSyncError] = useState<string | null>(null)
 
-  // 只关心 Server 模式工作区：agentless 工作区没有插件可谈。
-  const serverWorkspaces = useMemo(
-    () => workspaces.filter((workspace) => workspace.server?.enabled === true),
-    [workspaces]
-  )
+  // 主机列表由「Server 模式工作区」归并而来：同一 hostKey 只出现一次。
+  const hosts = useMemo(() => groupHosts(workspaces), [workspaces])
 
   const refreshList = useCallback(async () => {
     try {
-      const result = await call('remoteWorkspaces', {})
-      setWorkspaces(result.workspaces)
+      const [list, status] = await Promise.all([
+        call('remoteWorkspaces', {}),
+        call('remoteServer', { op: 'status' })
+      ])
+      setWorkspaces(list.workspaces)
+      setStatuses(status.statuses)
       setActive((current) => {
         if (current !== null) return current
-        const first = result.workspaces.find((workspace) => workspace.server?.enabled === true)
-        return first?.localPath ?? null
+        const first = list.workspaces.find((workspace) => workspace.server?.enabled === true)
+        return first?.server?.hostKey ?? null
       })
     } catch (error) {
       props.onError(error)
@@ -64,17 +68,17 @@ export function PluginsPane(props: PluginsPaneProps) {
     void refreshList()
   }, [refreshList])
 
-  const selected = serverWorkspaces.find((workspace) => workspace.localPath === active) ?? serverWorkspaces[0]
+  const selected = hosts.find((entry) => entry.hostKey === active) ?? hosts[0]
+  const hostKey = selected?.hostKey
 
   const load = useCallback(
-    async (workspace: RemoteWorkspaceView | undefined) => {
-      const hostKey = workspace?.server?.hostKey
-      if (workspace === undefined || hostKey === undefined) {
+    async (key: string | undefined) => {
+      if (key === undefined) {
         setView(null)
         return
       }
       try {
-        const result = await call('remoteServer', { op: 'plugin-tools', hostKey, localPath: workspace.localPath })
+        const result = await call('remoteServer', { op: 'plugin-tools', hostKey: key })
         setView(result.plugins ?? null)
       } catch (error) {
         // 远端不可达不是致命错误：给用户一个可重试的空视图，而不是红条。
@@ -87,10 +91,10 @@ export function PluginsPane(props: PluginsPaneProps) {
   )
 
   useEffect(() => {
-    void load(selected)
-  }, [selected, load])
+    void load(hostKey)
+  }, [hostKey, load])
 
-  const hostKey = selected?.server?.hostKey
+  const status = statuses.find((item) => item.hostKey === hostKey)
 
   // 同步期间每秒轮询一次 status：远端装插件 + 重启可能要几十秒，没有进度用户只会
   // 看到按钮转圈然后突然变「未连接」。文案直接取 status.step（引导器每步都会写）。
@@ -102,10 +106,11 @@ export function PluginsPane(props: PluginsPaneProps) {
       try {
         const result = await call('remoteServer', { op: 'status' })
         if (cancelled) return
-        const status: RemoteServerStatusView | undefined = result.statuses.find((item) => item.hostKey === hostKey)
-        if (status === undefined) return
-        if (status.step !== undefined && status.step !== '') setSyncStep(status.step)
-        else if (status.phase === 'ready') setSyncStep(null)
+        setStatuses(result.statuses)
+        const item = result.statuses.find((entry) => entry.hostKey === hostKey)
+        if (item === undefined) return
+        if (item.step !== undefined && item.step !== '') setSyncStep(item.step)
+        else if (item.phase === 'ready') setSyncStep(null)
       } catch {
         // 轮询失败不打扰用户：真正的失败会由 syncNow 的返回值报出来。
       }
@@ -123,20 +128,18 @@ export function PluginsPane(props: PluginsPaneProps) {
   // 用「生效清单」而不是原始 syncPlugins：主机未定制白名单时，生效清单 = 全量减全局排除。
   const checkedList = view?.effectiveSyncPlugins
   const state = whitelistState(checkedList, available)
-  const split = splitGroups(view?.groups ?? [])
-  const disabled = view?.disabledPlugins ?? []
   /** 该插件是否在全局「默认不同步」清单里。 */
   const globallyExcluded = (name: string): boolean => (view?.defaultExcludeSyncPlugins ?? []).includes(name)
 
-  /** 写主机级白名单（null = 恢复全量）。 */
+  /** 写主机级白名单（null = 恢复跟随全局默认）。 */
   const saveWhitelist = async (plugins: string[] | null) => {
-    if (hostKey === undefined || selected === undefined) return
+    if (hostKey === undefined) return
     setBusy('sync')
     try {
       await call('remoteServer', { op: 'sync-plugins-config', hostKey, plugins })
       // 同主机所有工作区都变了，重新拉一次列表 + 视图。
       await refreshList()
-      await load(selected)
+      await load(hostKey)
       props.notify(t('plugins.saved'))
     } catch (error) {
       props.onError(error)
@@ -145,29 +148,12 @@ export function PluginsPane(props: PluginsPaneProps) {
     }
   }
 
-  /** 写工作区级禁用列表。 */
-  const saveDisabled = async (next: string[]) => {
-    if (selected === undefined) return
-    setBusy('enable')
-    // 乐观更新：开关必须立刻响应，失败再回滚。
-    setView((current) => (current === null ? current : { ...current, disabledPlugins: next }))
-    try {
-      await call('remoteServer', { op: 'workspace-plugins', localPath: selected.localPath, disabled: next })
-      await load(selected)
-    } catch (error) {
-      props.onError(error)
-      await load(selected)
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  /** 写全局「默认不同步」清单（快捷操作：把某个插件加入 / 移出全局排除）。 */
+  /** 写全局「新主机默认同步清单」（快捷操作：把某个插件加入 / 移出全局默认）。 */
   const saveGlobalExclude = async (next: string[]) => {
     setBusy('global')
     try {
       await call('setDefaultExcludeSyncPlugins', { plugins: next })
-      await load(selected)
+      await load(hostKey)
       props.notify(t('plugins.saved'))
     } catch (error) {
       props.onError(error)
@@ -193,12 +179,12 @@ export function PluginsPane(props: PluginsPaneProps) {
       } else if (text !== '') {
         props.notify(text)
       }
-      await load(selected)
+      await load(hostKey)
     } catch (error) {
       setSyncError(error instanceof Error ? error.message : String(error))
       props.onError(error)
       // 失败也刷新一次：服务端已尽力把隧道拉回来，界面要反映真实状态。
-      await load(selected)
+      await load(hostKey)
     } finally {
       setSyncStep(null)
       setBusy(null)
@@ -207,7 +193,7 @@ export function PluginsPane(props: PluginsPaneProps) {
 
   if (loading) return <div className="dshws-mem-page">{t('plugins.loading')}</div>
 
-  if (serverWorkspaces.length === 0) {
+  if (hosts.length === 0) {
     return (
       <div className="dshws-mem-page">
         <section className="dshws-mem-hero">
@@ -221,6 +207,7 @@ export function PluginsPane(props: PluginsPaneProps) {
   }
 
   const stateLabel = state === 'all' ? t('plugins.state.all') : state === 'none' ? t('plugins.state.none') : t('plugins.state.partial')
+  const phaseLabel = status === undefined ? t('rs.phase.idle') : t(`rs.phase.${status.phase}` as const)
 
   return (
     <div className="dshws-mem-page">
@@ -236,19 +223,17 @@ export function PluginsPane(props: PluginsPaneProps) {
       <div className="dshws-mem-split">
         <nav className="dshws-mem-tree" aria-label={t('plugins.treeTitle')}>
           <div className="dshws-mem-tree-title">{t('plugins.treeTitle')}</div>
-          {serverWorkspaces.map((workspace) => (
+          {hosts.map((entry) => (
             <button
-              key={workspace.localPath}
+              key={entry.hostKey}
               type="button"
               className="dshws-mem-node"
-              data-active={workspace.localPath === selected?.localPath}
-              title={workspace.remotePath}
-              onClick={() => setActive(workspace.localPath)}
+              data-active={entry.hostKey === hostKey}
+              title={entry.titles.join('、')}
+              onClick={() => setActive(entry.hostKey)}
             >
-              <span className="dshws-mem-node-label">{workspace.title}</span>
-              {(workspace.server?.disabledPlugins?.length ?? 0) > 0 ? (
-                <span className="dshws-mem-panel-count">{workspace.server?.disabledPlugins?.length}</span>
-              ) : null}
+              <span className="dshws-mem-node-label">{entry.hostKey}</span>
+              {entry.workspaces > 1 ? <span className="dshws-mem-panel-count">{entry.workspaces}</span> : null}
             </button>
           ))}
         </nav>
@@ -256,17 +241,22 @@ export function PluginsPane(props: PluginsPaneProps) {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
           <section className="dshws-mem-hero">
             <div className="dshws-mem-hero-text">
-              <div className="dshws-mem-hero-title">{selected?.title}</div>
-              <div className="dshws-mem-hero-sub">{selected?.remotePath}</div>
+              <div className="dshws-mem-hero-title">{selected?.hostKey}</div>
               <div className="dshws-mem-hero-sub">
-                {t('plugins.host')}：{hostKey ?? '—'} · {stateLabel}
+                {t('plugins.hostWorkspaces').replace('{count}', String(selected?.workspaces ?? 0))}
+                {' · '}
+                {phaseLabel}
+                {status?.localPort !== undefined && status.remotePort !== undefined
+                  ? ` · ${t('rs.status.ports').replace('{local}', String(status.localPort)).replace('{remote}', String(status.remotePort))}`
+                  : ''}
               </div>
+              <div className="dshws-mem-hero-sub">{stateLabel}</div>
             </div>
             <div className="dshws-mem-toolbar">
               <Button size="sm" disabled={busy !== null} onClick={() => void syncNow()}>
                 {busy === 'install' ? t('plugins.syncing') : t('plugins.syncNow')}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void load(selected)}>
+              <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void load(hostKey)}>
                 {t('plugins.refresh')}
               </Button>
             </div>
@@ -316,6 +306,11 @@ export function PluginsPane(props: PluginsPaneProps) {
               <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void saveWhitelist(setAllPlugins(available, false))}>
                 {t('plugins.none')}
               </Button>
+              {view?.syncPlugins !== undefined ? (
+                <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void saveWhitelist(null)}>
+                  {t('plugins.followDefault')}
+                </Button>
+              ) : null}
             </div>
             {available.length === 0 ? (
               <div className="dshws-mem-hint">{t('plugins.empty')}</div>
@@ -360,46 +355,6 @@ export function PluginsPane(props: PluginsPaneProps) {
                 })}
               </div>
             )}
-          </section>
-
-          <section className="dshws-mem-settings">
-            <div className="dshws-mem-hero-title">{t('plugins.section.enable')}</div>
-            <div className="dshws-mem-hint">{t('plugins.section.enableHint')}</div>
-            {split.plugins.length === 0 ? (
-              <div className="dshws-mem-hint">{t('plugins.toolsNone')}</div>
-            ) : (
-              <div className="dshws-plugins-list">
-                {split.plugins.map((group) => (
-                  <div key={group.pluginName} className="dshws-plugins-item">
-                    <div className="dshws-plugins-meta">
-                      <div className="dshws-plugins-name">{group.pluginName}</div>
-                      <div className="dshws-plugins-desc">
-                        {t('plugins.tools').replace('{count}', String(group.tools.length))} · {group.tools.join(', ')}
-                      </div>
-                    </div>
-                    <div className="dshws-plugins-actions">
-                      <Switch
-                        checked={!disabled.includes(group.pluginName)}
-                        label={group.pluginName}
-                        disabled={busy !== null}
-                        onChange={(next) => void saveDisabled(toggleDisabled(disabled, group.pluginName, next))}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-            {split.unknown !== undefined ? (
-              <>
-                <div className="dshws-mem-hero-title" style={{ marginTop: 12 }}>
-                  {t('plugins.section.unknown')}
-                </div>
-                <div className="dshws-mem-hint">{t('plugins.section.unknownHint')}</div>
-                <div className="dshws-mem-hint">
-                  {t('plugins.tools').replace('{count}', String(split.unknown.tools.length))} · {split.unknown.tools.join(', ')}
-                </div>
-              </>
-            ) : null}
             <div className="dshws-mem-hint" style={{ marginTop: 10 }}>
               {t('plugins.applyHint')}
             </div>

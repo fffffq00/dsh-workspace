@@ -338,8 +338,13 @@ export type RemoteServerInput =
   | { op: 'sync-plugins-config'; hostKey: string; plugins: string[] | null }
   /** 写某工作区禁用的插件（`[]` = 全部启用）。工作区级设置，只影响本地 offload 过滤。 */
   | { op: 'workspace-plugins'; localPath: string; disabled: string[] }
-  /** 查询「插件」页所需的全部数据（白名单 / 候选 / 远端已注册分组 / 本工作区禁用项）。 */
-  | { op: 'plugin-tools'; hostKey: string; localPath: string }
+  /**
+   * 查询「插件」页所需的全部数据（主机级：白名单 / 候选 / 远端已注册分组 / 全局默认清单）。
+   *
+   * 只按 hostKey 查询：同一台主机只有一个远端进程、一份插件安装清单，
+   * 工作区维度不再是插件安装的单位（工作区级开关保留数据结构，暂不开放界面）。
+   */
+  | { op: 'plugin-tools'; hostKey: string }
 
 /** 远端 Server 模式的输出。 */
 export interface RemoteServerOutput {

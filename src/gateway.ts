@@ -1253,7 +1253,8 @@ export class WorkspaceGateway extends RemoteService {
         return { statuses: svc.statuses().map(toStatusView(svc)) }
       }
       if (input.op === 'plugin-tools') {
-        return { statuses: svc.statuses().map(toStatusView(svc)), plugins: await svc.pluginTools(input.hostKey, input.localPath) }
+        // 主机级：一台机器一个远端进程、一份插件安装清单，与工作区无关。
+        return { statuses: svc.statuses().map(toStatusView(svc)), plugins: await svc.pluginTools(input.hostKey) }
       }
       const result = await svc.action(input.hostKey, input.action)
       return {

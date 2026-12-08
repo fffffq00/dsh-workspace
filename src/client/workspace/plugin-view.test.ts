@@ -4,7 +4,7 @@
  * @FilePath: /dsh-workspace/src/client/workspace/plugin-view.test.ts
  */
 import { describe, expect, it } from 'vitest'
-import { isChecked, setAllPlugins, splitGroups, toggleDisabled, toggleExclude, togglePlugin, toolCount, whitelistState } from './plugin-view.js'
+import { groupHosts, isChecked, setAllPlugins, splitGroups, toggleDisabled, toggleExclude, togglePlugin, toolCount, whitelistState } from './plugin-view.js'
 import { UNKNOWN_PLUGIN, type RemotePluginGroup, type RemotePluginsView } from '../../wire/remote-server.js'
 
 const available = ['a', 'b', 'c']
@@ -126,5 +126,42 @@ describe('toggleExclude', () => {
     expect(toggleExclude(['a', 'b'], 'a', true)).toEqual(['a', 'b'])
     expect(toggleExclude(['a', 'b'], 'a', false)).toEqual(['b'])
     expect(toggleExclude([], 'a', false)).toEqual([])
+  })
+})
+
+describe('groupHosts', () => {
+  const server = (hostKey?: string, enabled = true) => ({ enabled, hostKey })
+
+  it('同一主机的多个工作区合并为一行并计数', () => {
+    const rows = groupHosts([
+      { title: 'a', server: server('root@h:22') },
+      { title: 'b', server: server('root@h:22') },
+      { title: 'c', server: server('root@other:22') }
+    ])
+    expect(rows).toEqual([
+      { hostKey: 'root@h:22', workspaces: 2, titles: ['a', 'b'] },
+      { hostKey: 'root@other:22', workspaces: 1, titles: ['c'] }
+    ])
+  })
+
+  it('轻量 SSH 工作区与本地工作区都不出现', () => {
+    const rows = groupHosts([
+      { title: 'local' },
+      { title: 'agentless', server: { enabled: false } },
+      { title: 'off', server: server('root@h:22', false) }
+    ])
+    expect(rows).toEqual([])
+  })
+
+  it('没有 hostKey 的残缺视图被跳过', () => {
+    expect(groupHosts([{ title: 'x', server: server(undefined) }])).toEqual([])
+  })
+
+  it('按 hostKey 排序，输入顺序不影响结果', () => {
+    const rows = groupHosts([
+      { title: 'z', server: server('root@z:22') },
+      { title: 'a', server: server('root@a:22') }
+    ])
+    expect(rows.map((row) => row.hostKey)).toEqual(['root@a:22', 'root@z:22'])
   })
 })

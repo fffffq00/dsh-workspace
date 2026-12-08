@@ -106,3 +106,38 @@ export function toolCount(view: RemotePluginsView | undefined): number {
 export function localOnlyReasonOf(view: RemotePluginsView | undefined, name: string): string | undefined {
   return view?.localOnly.find((entry) => entry.name === name)?.reason
 }
+
+/** 「插件」页左侧的一台远程主机。 */
+export interface HostEntry {
+  hostKey: string
+  /** 该主机下挂的 Server 模式工作区数。 */
+  workspaces: number
+  /** 工作区标题（悬停提示用）。 */
+  titles: string[]
+}
+
+/**
+ * 把 Server 模式工作区按主机归并（同一 hostKey 只保留一行）。
+ *
+ * 插件是主机级的：一台机器一个远端进程、一份安装清单，所以左侧列表必须按主机去重，
+ * 否则同一台机器的多个工作区会各显示一行、看起来像多份插件清单。
+ * 只收 `server.enabled === true` 且带 `hostKey` 的工作区；结果按 hostKey 排序保证稳定。
+ */
+export function groupHosts(
+  workspaces: ReadonlyArray<{ title: string; server?: { enabled: boolean; hostKey?: string } | undefined }>
+): HostEntry[] {
+  const map = new Map<string, HostEntry>()
+  for (const workspace of workspaces) {
+    const server = workspace.server
+    if (server === undefined || !server.enabled) continue
+    const hostKey = server.hostKey
+    if (hostKey === undefined) continue
+    const entry = map.get(hostKey)
+    if (entry === undefined) map.set(hostKey, { hostKey, workspaces: 1, titles: [workspace.title] })
+    else {
+      entry.workspaces += 1
+      entry.titles.push(workspace.title)
+    }
+  }
+  return [...map.values()].sort((a, b) => a.hostKey.localeCompare(b.hostKey))
+}

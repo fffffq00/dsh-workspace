@@ -4,6 +4,15 @@
 
 ## 未发布
 
+### 「插件」页改为按主机管理（重构）
+
+- **插件是主机级的，不再按工作区展示**：一台远程主机只跑一个远端 DSH 进程、只装一份插件，所以左侧列表由「工作区」改为「远程主机」（规范化 `user@host:port`），同主机的多个工作区合并为一行并显示数量角标，悬停可看全部工作区标题。`RemotePluginsView` 随之调整：去掉 `localPath` / `disabledPlugins`，新增 `hostLabel` / `workspaces`。
+- **gateway op `plugin-tools` 参数收窄为 `{ hostKey }`**（原为 `{ hostKey, localPath }`），`manifest.ts` 的 zod schema 同步收紧；`RemoteServerHost.pluginTools(hostKey)` 不再按工作区查绑定，白名单取该主机任意一个 Server 工作区的配置（写回时本来就按主机一次性写回所有绑定，正常情况下必然一致）。
+- **移除工作区级插件开关界面**：`disabledPlugins` 的存储与 `selectOffloadTools` 过滤逻辑保留（向后兼容、供高级用法），但「插件」页不再提供逐工作区开关。原因：插件在远端进程启动时就已注册，按工作区屏蔽只能做到「本地不转发这些工具」，用户看到的是「工具莫名消失」；开关只在主机维度提供更符合实际模型。未归因工具（`unknown` 组）恒启用。
+- **新增「跟随默认清单」**：主机自定义过白名单后可一键恢复为「全量减全局默认排除」，对应 `sync-plugins-config` 传 `null`。
+- 文案调整：全局配置页区块更名为「新主机默认同步清单」（`settings.defaultExclude*`），并说明它只对未自定义清单的主机生效；插件页新增 `plugins.hostWorkspaces` / `plugins.followDefault`，删去 `plugins.section.enable*` / `plugins.section.unknown*`。
+- 测试：全量 1364 例通过（`locale.test.ts` 校验中英键集一致、`plugin-view.test.ts`、`plugin-selection.test.ts`、`gateway.test.ts` 均未回退）。
+
 ### 全局「默认不同步插件」配置（新增）
 
 - `Prefs` 新增 `defaultExcludeSyncPlugins`：首次未设置时预填 `plugin-catalog.ts` 的纯本地/UI 插件名单（含 `dsh-progress-rules`、`dsh-turn-rewind` 等）；显式 `[]` 表示「什么都不排除、回到老的全量同步」，与「缺字段」严格区分；损坏的 prefs.json 整体回退默认。

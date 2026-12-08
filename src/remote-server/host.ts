@@ -488,24 +488,30 @@ export class RemoteServerHost {
   }
 
   /**
-   * 「插件」页的数据：白名单 + 候选 + 远端已注册工具按插件聚合 + 本工作区禁用项。
+   * 「插件」页的数据（**主机级**）：白名单 + 候选 + 远端已注册工具按插件聚合 + 全局默认清单。
+   *
+   * 一台主机只有一个远端进程、一份插件安装清单，所以这里只按 hostKey 查询；
+   * 同一主机下的多个工作区共享这份结果（`workspaces` 只是展示用）。
+   * 白名单取该主机**任意一个** Server 工作区的配置 —— 写回时是按主机一次性写回所有绑定的，
+   * 它们本来就该一致（历史上不一致时以第一个为准，读到的就是实际生效的那份）。
    *
    * 远端不可达时**不抛错**：返回 `reachable: false`，前端展示「未连接」而不是红条，
    * 因为「插件页打不开」不该等于「插件坏了」。
    */
-  async pluginTools(hostKey: string, localPath: string): Promise<RemotePluginsView> {
-    const binding = this.rt.bindings.list().find((item) => item.localPath === localPath)
+  async pluginTools(hostKey: string): Promise<RemotePluginsView> {
+    const bindings = this.bindingsFor(hostKey)
+    const binding = bindings[0]
     const config = binding?.server
     const available = this.syncablePlugins()
     const defaults = this.defaultExcludePlugins()
     const base = {
       hostKey,
-      localPath,
+      hostLabel: hostKey,
+      workspaces: bindings.length,
       available,
       localOnly: pluginCatalog(available)
         .filter((entry) => !entry.defaultOn)
         .map((entry) => ({ name: entry.name, reason: entry.reason ?? '' })),
-      disabledPlugins: config?.disabledPlugins ?? [],
       ...(config?.syncPlugins === undefined ? {} : { syncPlugins: config.syncPlugins }),
       // 界面上真正勾选的那份：主机已定制 → 白名单；否则「全量减全局排除」。
       effectiveSyncPlugins: effectiveSyncPlugins(config, defaults, available),

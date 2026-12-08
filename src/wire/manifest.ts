@@ -267,8 +267,8 @@ function remoteServerSchema() {
     z.object({ op: z.literal('sync-plugins-config'), hostKey, plugins: pluginList.nullable() }).strict(),
     /** 写某工作区禁用的插件（[] = 全部启用）。 */
     z.object({ op: z.literal('workspace-plugins'), localPath: z.string().min(1).max(4096), disabled: pluginList }).strict(),
-    /** 查询「插件」页数据。 */
-    z.object({ op: z.literal('plugin-tools'), hostKey, localPath: z.string().min(1).max(4096) }).strict()
+    /** 查询「插件」页数据（主机级）。 */
+    z.object({ op: z.literal('plugin-tools'), hostKey }).strict()
   ])
 }
 

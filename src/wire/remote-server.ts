@@ -143,26 +143,32 @@ export interface RemotePluginGroup {
   enabled: boolean
 }
 
-/** 「插件」页的一次完整查询结果。 */
+/**
+ * 「插件」页的一次完整查询结果。
+ *
+ * **主机级视图**：一台主机一个远端进程、一份插件安装清单，所以这里不再按工作区区分。
+ * 同一主机下挂的多个工作区只体现在 `workspaces` 数量上。
+ */
 export interface RemotePluginsView {
   hostKey: string
-  localPath: string
-  /** 该主机生效的同步白名单（undefined = 全量）。 */
+  /** 主机显示名（如 `root@10.7.30.150:32093`）。 */
+  hostLabel: string
+  /** 该主机下挂了多少个 Server 模式工作区。 */
+  workspaces: number
+  /** 该主机生效的同步白名单（undefined = 未定制，跟随「新主机默认同步清单」）。 */
   syncPlugins?: string[]
   /** 本机可同步的插件候选（已排除本插件自身与 `@deepseek-ai/*`）。 */
   available: string[]
   /** 默认建议不同步的插件及原因。 */
   localOnly: Array<{ name: string; reason: string }>
-  /** 远端已注册的工具按插件聚合。 */
+  /** 远端已注册的工具按插件聚合（仅供展示，不作为开关依据）。 */
   groups: RemotePluginGroup[]
-  /** 本工作区已禁用的插件。 */
-  disabledPlugins: string[]
   /**
    * 界面真正勾选的那份清单：
    * 主机已保存显式 `syncPlugins` → 就是它；否则 = `available` 减去 `defaultExcludeSyncPlugins`。
    */
   effectiveSyncPlugins: string[]
-  /** 全局「默认不同步到远端」清单（设置页维护，只对未定制白名单的主机生效）。 */
+  /** 全局「新主机默认同步清单」（设置页维护，只对未定制白名单的主机生效）。 */
   defaultExcludeSyncPlugins: string[]
   /** 远端是否可达（false 时 `groups` 为空，UI 展示「未连接」）。 */
   reachable: boolean
