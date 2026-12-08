@@ -161,6 +161,48 @@ export function disabledPluginSet(config: RemoteServerConfig | undefined): Reado
   return new Set(config?.disabledPlugins ?? [])
 }
 
+/**
+ * 「实际会同步的插件清单」——把全局默认排除项叠加到主机白名单上。
+ *
+ * 三层语义：
+ * 1. 主机**已保存**显式白名单（`syncPlugins !== undefined`）→ 原样返回，全局排除项不参与。
+ *    用户显式勾过的名单就是他想要的，不该被全局设置二次裁剪。
+ * 2. 主机未设置 → `available` 减去 `defaults`。注意结果**可能是 `[]`**，
+ *    这与「一个都不同步」同义，是正确的（不是「未设置」）。
+ * 3. `available` 为空（读不到本地 profile）→ 返回 `[]`；调用方据此知道没有候选。
+ *
+ * 返回 `string[]` 而非 `undefined`，是为了让三个消费点（同步、展示、执行）
+ * 拿到的都是同一份具体清单，不会各自解释 `undefined`。
+ */
+export function effectiveSyncPlugins(
+  config: RemoteServerConfig | undefined,
+  defaults: readonly string[],
+  available: readonly string[]
+): string[] {
+  const explicit = config?.syncPlugins
+  if (explicit !== undefined) return [...explicit]
+  if (defaults.length === 0) return [...available]
+  const excluded = new Set(defaults)
+  return available.filter((name) => !excluded.has(name))
+}
+
+/**
+ * 全局默认排除列表的增删（返回新数组，去重并保持稳定顺序）。
+ *
+ * 纯函数，供网关与单测共用；`add` 为 true 时追加到末尾（不重排已有条目，
+ * 避免用户看到列表顺序跳来跳去）。
+ */
+export function toggleExcludePlugin(current: readonly string[], name: string, add: boolean): string[] {
+  const trimmed = name.trim()
+  if (trimmed === '') return [...current]
+  const set = new Set(current)
+  if (add) {
+    if (set.has(trimmed) || set.size >= PLUGIN_LIST_MAX) return [...current]
+    return [...current, trimmed]
+  }
+  return current.filter((item) => item !== trimmed)
+}
+
 /** 某插件是否在该工作区启用（未设置 disabledPlugins 时全部启用）。 */
 export function pluginEnabled(config: RemoteServerConfig | undefined, name: string): boolean {
   const list = config?.disabledPlugins

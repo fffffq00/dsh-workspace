@@ -6,6 +6,16 @@
  * 所有类名沿用 dshws- 前缀；颜色一律取宿主 --dsw- 主题变量，跟随明暗主题。
  */
 export const REMOTE_SERVER_CSS = `
+/* 「全局配置」页：默认不同步插件清单的输入框（沿用主题变量，跟随明暗主题）。 */
+.dshws-set-input {
+  flex: 1 1 240px; min-width: 0; padding: 6px 10px;
+  border: 1px solid var(--dsw-alias-border-secondary); border-radius: 6px;
+  background: var(--dsw-alias-bg-primary); color: var(--dsw-alias-label-primary);
+  font: inherit; font-size: 13px;
+}
+.dshws-set-input::placeholder { color: var(--dsw-alias-label-tertiary); }
+.dshws-set-input:focus { outline: none; border-color: var(--dsw-alias-state-business-primary); }
+
 /* ---------------------------------------------------------------- 远端 DSH Server 模式 */
 
 /* 添加工作区弹窗里的「连接模式」块：与其它表单行同宽，但允许内部换行。 */

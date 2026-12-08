@@ -752,6 +752,20 @@ export class WorkspaceGateway extends RemoteService {
     return this.guard(() => this.prefsOutput(this.rt.prefs.setSidebar(input)))
   }
 
+  /**
+   * 全局「默认不同步到远端」的插件清单。
+   *
+   * `plugins: null` = 恢复内置默认名单（用户想回到出厂设置）；
+   * `[]` = 什么都不排除（回到老的「全量同步」行为）。两者语义相反，不能合并。
+   */
+  setDefaultExcludeSyncPlugins(input: In<'setDefaultExcludeSyncPlugins'>): Out<'setDefaultExcludeSyncPlugins'> {
+    return this.guard(() =>
+      this.prefsOutput(
+        input.plugins === null ? this.rt.prefs.resetDefaultExcludeSyncPlugins() : this.rt.prefs.setDefaultExcludeSyncPlugins(input.plugins)
+      )
+    )
+  }
+
   /** dsh-better-sidebar 状态：只在用户打开「侧边栏」管理页时查询（宿主 pluginManager 可选，缺席返回 available=false）。 */
   betterSidebarStatus(_: In<'betterSidebarStatus'>): Out<'betterSidebarStatus'> {
     return this.guard(() => betterSidebarStatus(this.rt.host.pluginManager))
@@ -779,7 +793,8 @@ export class WorkspaceGateway extends RemoteService {
       defaultIgnore: [...DEFAULT_IGNORE],
       takeoverAddWorkspace: prefs.takeoverAddWorkspace,
       takeoverFilesSidebar: prefs.takeoverFilesSidebar,
-      sidebar: prefs.sidebar
+      sidebar: prefs.sidebar,
+      defaultExcludeSyncPlugins: prefs.defaultExcludeSyncPlugins
     }
   }
 

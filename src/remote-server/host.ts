@@ -14,7 +14,15 @@ import { createSshShell, ok, readFileCommand, type RemoteShell } from './shell.j
 import { dialerFromConnection, type TunnelDialer } from './tunnel-manager.js'
 import { RemoteServerService, type ServerStatus } from './service.js'
 import type { PluginSyncReport } from './bootstrapper.js'
-import { hostKeyOf, pluginListOf, disabledPluginSet, shouldRegisterWorkspace, shouldSyncProfile, type RemoteServerConfig } from './config.js'
+import {
+  hostKeyOf,
+  pluginListOf,
+  disabledPluginSet,
+  effectiveSyncPlugins,
+  shouldRegisterWorkspace,
+  shouldSyncProfile,
+  type RemoteServerConfig
+} from './config.js'
 import { pluginCatalog } from './plugin-catalog.js'
 import { createHttpTransport, type RemoteToolSchema } from './offload.js'
 import { collectPluginPackages, createPluginSyncSource, readWebProfile, SELF_PACKAGE } from './plugin-sync.js'
@@ -129,9 +137,23 @@ export class RemoteServerHost {
   private pluginSyncFor(hostId: string): ReturnType<typeof createPluginSyncSource> | undefined {
     const config = this.configOfHost(hostId)
     if (config === undefined || config.autoSyncPlugins !== true) return undefined
-    // 主机级白名单：undefined = 全量（老行为），[] = 一个都不同步。
+    // 主机级白名单：已保存 → 以它为准；未保存 → 「全量减去全局默认排除」。
     // 过滤放在收集阶段，`specs()` 与 `packages()` 才会和「实际会装什么」一致。
-    return createPluginSyncSource(config.syncPlugins === undefined ? {} : { only: config.syncPlugins })
+    return createPluginSyncSource({ only: this.resolveSyncPlugins(config) })
+  }
+
+  /** 全局「默认不同步」清单（每次现读 prefs，用户在设置页改完立即生效）。 */
+  private defaultExcludePlugins(): string[] {
+    try {
+      return this.rt.prefs.get().defaultExcludeSyncPlugins
+    } catch {
+      return []
+    }
+  }
+
+  /** 该主机**实际**会同步的插件清单（主机白名单优先，否则全量减全局排除）。 */
+  resolveSyncPlugins(config: RemoteServerConfig | undefined): string[] {
+    return effectiveSyncPlugins(config, this.defaultExcludePlugins(), this.syncablePlugins())
   }
 
   /**
@@ -462,6 +484,7 @@ export class RemoteServerHost {
     const binding = this.rt.bindings.list().find((item) => item.localPath === localPath)
     const config = binding?.server
     const available = this.syncablePlugins()
+    const defaults = this.defaultExcludePlugins()
     const base = {
       hostKey,
       localPath,
@@ -470,7 +493,10 @@ export class RemoteServerHost {
         .filter((entry) => !entry.defaultOn)
         .map((entry) => ({ name: entry.name, reason: entry.reason ?? '' })),
       disabledPlugins: config?.disabledPlugins ?? [],
-      ...(config?.syncPlugins === undefined ? {} : { syncPlugins: config.syncPlugins })
+      ...(config?.syncPlugins === undefined ? {} : { syncPlugins: config.syncPlugins }),
+      // 界面上真正勾选的那份：主机已定制 → 白名单；否则「全量减全局排除」。
+      effectiveSyncPlugins: effectiveSyncPlugins(config, defaults, available),
+      defaultExcludeSyncPlugins: defaults
     }
     const peeked = this.service.peek(hostKey)
     if (peeked.localPort === undefined || peeked.offloadToken === undefined || peeked.offloadToken === '') {

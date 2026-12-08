@@ -537,6 +537,7 @@ function WorkspacePageInner(props: WorkspacePageProps) {
                   .then(() => notify(t('vault.autoUnlockOff')))
                   .catch(report)
               }
+              notify={notify}
               onError={report}
             />
           </div>

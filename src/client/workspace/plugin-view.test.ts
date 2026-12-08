@@ -4,7 +4,7 @@
  * @FilePath: /dsh-workspace/src/client/workspace/plugin-view.test.ts
  */
 import { describe, expect, it } from 'vitest'
-import { isChecked, setAllPlugins, splitGroups, toggleDisabled, togglePlugin, toolCount, whitelistState } from './plugin-view.js'
+import { isChecked, setAllPlugins, splitGroups, toggleDisabled, toggleExclude, togglePlugin, toolCount, whitelistState } from './plugin-view.js'
 import { UNKNOWN_PLUGIN, type RemotePluginGroup, type RemotePluginsView } from '../../wire/remote-server.js'
 
 const available = ['a', 'b', 'c']
@@ -117,5 +117,14 @@ describe('toolCount', () => {
       ]
     } as unknown as RemotePluginsView
     expect(toolCount(view)).toBe(3)
+  })
+})
+
+describe('toggleExclude', () => {
+  it('加入 / 移出全局排除，去重并保持插入顺序', () => {
+    expect(toggleExclude(['a', 'b'], 'c', true)).toEqual(['a', 'b', 'c'])
+    expect(toggleExclude(['a', 'b'], 'a', true)).toEqual(['a', 'b'])
+    expect(toggleExclude(['a', 'b'], 'a', false)).toEqual(['b'])
+    expect(toggleExclude([], 'a', false)).toEqual([])
   })
 })

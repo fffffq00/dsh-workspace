@@ -224,6 +224,11 @@ export interface MethodIO {
   localReadData: [{ path: string }, { path: string; size: number; mtime: number; base64: string }]
   /** 「侧边栏」管理页偏好的局部更新（只传要改的字段）。 */
   setSidebarPrefs: [SidebarPrefsPatch, PrefsOutput]
+  /**
+   * 全局「默认不同步到远端」的插件清单。
+   * `plugins: null` = 恢复内置默认名单；`[]` = 什么都不排除。
+   */
+  setDefaultExcludeSyncPlugins: [{ plugins: string[] | null }, PrefsOutput]
   /** dsh-better-sidebar 的安装 / 启用状态（宿主 pluginManager 不可用时 available=false）。 */
   betterSidebarStatus: [Record<string, never>, BetterSidebarStatus]
   /** 禁用 / 启用 dsh-better-sidebar（整个 profile 生效，界面先确认）。 */
@@ -369,4 +374,9 @@ export interface PrefsOutput {
   takeoverFilesSidebar: boolean
   /** 「侧边栏」管理页偏好（完整、已规范化）。 */
   sidebar: SidebarPrefs
+  /**
+   * 全局「默认不同步到远端」的插件包名。
+   * 只对未保存显式 `syncPlugins` 的主机生效。
+   */
+  defaultExcludeSyncPlugins: string[]
 }

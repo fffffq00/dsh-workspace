@@ -65,6 +65,21 @@ export function toggleDisabled(disabled: readonly string[], name: string, enable
 }
 
 /**
+ * 全局排除列表的增删（插件页「加入 / 移出全局排除」快捷按钮用）。
+ *
+ * 与 `toggleDisabled` 的区别：这里保持插入顺序（不排序），因为设置页里
+ * 列表顺序就是用户添加的顺序，排序会让刚加的条目跳位置。
+ */
+export function toggleExclude(current: readonly string[], name: string, add: boolean): string[] {
+  const set = new Set(current)
+  if (add) {
+    if (set.has(name)) return [...current]
+    return [...current, name]
+  }
+  return current.filter((item) => item !== name)
+}
+
+/**
  * 把工具组拆成「可切换的插件组」与「未归因组」。
  *
  * 未归因组单独展示且不可关闭：归因失败时用户至少能看到「这些工具还在，只是不知道

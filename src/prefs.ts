@@ -9,6 +9,8 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { pluginRoot } from './paths.js'
 import { DEFAULT_SIDEBAR_PREFS, mergeSidebarPrefs, normalizeSidebarPrefs, type SidebarPrefs, type SidebarPrefsPatch } from './wire/sidebar-prefs.js'
+import { pluginListOf } from './remote-server/config.js'
+import { defaultExcludeNames } from './remote-server/plugin-catalog.js'
 
 export interface Prefs {
   /** 用户追加的忽略规则（.gitignore 写法），叠加在内置默认规则之后。 */
@@ -25,9 +27,25 @@ export interface Prefs {
   takeoverFilesSidebar: boolean
   /** 「侧边栏」管理页的偏好（标签开关、文件关联、外观等，见 wire/sidebar-prefs.ts）。 */
   sidebar: SidebarPrefs
+  /**
+   * 全局「默认不同步到远端」的插件包名（跨所有主机）。
+   *
+   * 只在主机**没有**显式 `syncPlugins` 时生效：那时「全量同步」的实际含义是
+   * 「全量减去这份排除列表」。主机一旦保存过自己的白名单，就以主机为准。
+   *
+   * 缺字段时用 `defaultExcludeNames()` 兜底；显式写 `[]` 表示「什么都不排除」
+   * （回到老的全量行为）—— 这两种情况必须区分，否则用户清空列表会退化成默认值。
+   */
+  defaultExcludeSyncPlugins: string[]
 }
 
-const DEFAULTS: Prefs = { ignore: [], takeoverAddWorkspace: true, takeoverFilesSidebar: true, sidebar: DEFAULT_SIDEBAR_PREFS }
+const DEFAULTS: Prefs = {
+  ignore: [],
+  takeoverAddWorkspace: true,
+  takeoverFilesSidebar: true,
+  sidebar: DEFAULT_SIDEBAR_PREFS,
+  defaultExcludeSyncPlugins: defaultExcludeNames()
+}
 
 export function prefsFile(): string {
   return path.join(pluginRoot(), 'prefs.json')
@@ -55,7 +73,9 @@ export class PrefsStore {
         ignore: Array.isArray(parsed.ignore) ? parsed.ignore.filter((s): s is string => typeof s === 'string') : [],
         takeoverAddWorkspace: parsed.takeoverAddWorkspace !== false,
         takeoverFilesSidebar: parsed.takeoverFilesSidebar !== false,
-        sidebar: normalizeSidebarPrefs(parsed.sidebar)
+        sidebar: normalizeSidebarPrefs(parsed.sidebar),
+        // 缺字段 → 用内置默认名单；显式 [] → 保持为空（用户主动清空过）。
+        defaultExcludeSyncPlugins: pluginListOf(parsed.defaultExcludeSyncPlugins) ?? defaultExcludeNames()
       }
     } catch {
       // 偏好文件损坏不应影响主功能：退回默认值（下次保存会覆盖修复）。
@@ -80,6 +100,16 @@ export class PrefsStore {
   setSidebar(patch: SidebarPrefsPatch): Prefs {
     const current = this.get()
     return this.save({ ...current, sidebar: mergeSidebarPrefs(current.sidebar, patch) })
+  }
+
+  /** 写全局「默认不同步」插件清单（空数组 = 什么都不排除）。 */
+  setDefaultExcludeSyncPlugins(list: readonly string[]): Prefs {
+    return this.save({ ...this.get(), defaultExcludeSyncPlugins: pluginListOf(list) ?? [] })
+  }
+
+  /** 恢复内置默认排除名单。 */
+  resetDefaultExcludeSyncPlugins(): Prefs {
+    return this.save({ ...this.get(), defaultExcludeSyncPlugins: defaultExcludeNames() })
   }
 
   private save(next: Prefs): Prefs {

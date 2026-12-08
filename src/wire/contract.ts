@@ -67,6 +67,7 @@ export const METHODS = [
   'localRead',
   'localReadData',
   'setSidebarPrefs',
+  'setDefaultExcludeSyncPlugins',
   'betterSidebarStatus',
   'betterSidebarSetEnabled',
   'sftpDirStamps',

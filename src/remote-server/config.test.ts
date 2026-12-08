@@ -6,11 +6,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_SERVER_CONFIG,
+  disabledPluginSet,
+  effectiveSyncPlugins,
   hostKeyOf,
   looksLikeWindowsPath,
   normalizeServerConfig,
   shouldRegisterWorkspace,
   shouldSyncProfile,
+  toggleExcludePlugin,
   type RemoteServerConfig
 } from './config.js'
 
@@ -97,5 +100,50 @@ describe('路径与主机键工具', () => {
     // 缺 username 时补默认 root，缺 port 时补 22（与远端引导器的判断保持一致）
     expect(hostKeyOf({ hostname: 'h', port: 22 })).toBe('root@h:22')
     expect(hostKeyOf({ hostname: 'H' })).toBe('root@h:22')
+  })
+})
+
+describe('全局默认排除与生效白名单', () => {
+  const available = ['dsh-code-index', 'dsh-code-graph', 'dsh-free-search', 'billion-context']
+  const defaults = ['dsh-free-search', 'billion-context']
+
+  it('主机未定制白名单时 = 全量减去全局排除', () => {
+    expect(effectiveSyncPlugins({ enabled: true, submode: 'tool-offload' }, defaults, available)).toEqual([
+      'dsh-code-index',
+      'dsh-code-graph'
+    ])
+  })
+
+  it('全局排除为空时回到全量（老行为）', () => {
+    expect(effectiveSyncPlugins(undefined, [], available)).toEqual(available)
+  })
+
+  it('主机已保存显式白名单时原样返回，不受全局排除影响', () => {
+    const explicit: RemoteServerConfig = {
+      enabled: true,
+      submode: 'tool-offload',
+      syncPlugins: ['dsh-free-search', 'dsh-code-index']
+    }
+    expect(effectiveSyncPlugins(explicit, defaults, available)).toEqual(['dsh-free-search', 'dsh-code-index'])
+  })
+
+  it('主机显式空白名单保持为空（一个都不装）', () => {
+    expect(effectiveSyncPlugins({ enabled: true, submode: 'tool-offload', syncPlugins: [] }, defaults, available)).toEqual([])
+  })
+
+  it('候选为空时返回空清单', () => {
+    expect(effectiveSyncPlugins(undefined, defaults, [])).toEqual([])
+  })
+
+  it('toggleExcludePlugin 增删去重且保持顺序', () => {
+    expect(toggleExcludePlugin(defaults, 'dsh-skill-hub', true)).toEqual([...defaults, 'dsh-skill-hub'])
+    expect(toggleExcludePlugin(defaults, 'dsh-free-search', true)).toEqual(defaults)
+    expect(toggleExcludePlugin(defaults, 'dsh-free-search', false)).toEqual(['billion-context'])
+    expect(toggleExcludePlugin(defaults, '  ', true)).toEqual(defaults)
+  })
+
+  it('disabledPluginSet 与工作区禁用集合为空', () => {
+    expect(disabledPluginSet(undefined).size).toBe(0)
+    expect(disabledPluginSet({ enabled: true, submode: 'tool-offload', disabledPlugins: ['x'] }).has('x')).toBe(true)
   })
 })

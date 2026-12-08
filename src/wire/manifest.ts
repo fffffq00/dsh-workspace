@@ -89,6 +89,8 @@ const password = z.string().min(1).max(1024)
 const remotePath = z.string().min(1).max(4096).startsWith('/')
 /** 单段文件名。 */
 const fileName = z.string().trim().min(1).max(255)
+/** 插件包名清单（npm 包名允许 `@scope/name`；上限与 config.ts 的 PLUGIN_LIST_MAX 对齐）。 */
+const pluginNameList = z.array(z.string().trim().min(1).max(300)).max(200)
 /** 本机绝对路径（C:\x、C:/x、/C:/x、/home/x）：外形在这里挡，平台相关规则在 resolveReadablePath 里。 */
 const localAbsPath = z
   .string()
@@ -195,6 +197,8 @@ const INPUTS: Record<MethodName, z.ZodType> = {
   localRead: z.object({ path: localAbsPath }),
   localReadData: z.object({ path: localAbsPath }),
   setSidebarPrefs: sidebarPrefsPatch(),
+  // 全局「默认不同步」清单：null = 恢复内置默认名单（与 remoteServer 的 plugins: null 同义）。
+  setDefaultExcludeSyncPlugins: z.object({ plugins: pluginNameList.nullable() }).strict(),
   betterSidebarStatus: empty,
   betterSidebarSetEnabled: z.object({ enabled: z.boolean() }).strict(),
   sftpDirStamps: z.object({ hostId: id, paths: z.array(remotePath).max(DIR_STAMPS_MAX) }),

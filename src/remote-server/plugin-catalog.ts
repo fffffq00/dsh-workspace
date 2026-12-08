@@ -35,11 +35,24 @@ export const LOCAL_ONLY_PLUGINS: readonly LocalOnlyPlugin[] = Object.freeze([
   { name: 'dsh-plugin', reason: '插件管理器，只在本地界面使用' },
   { name: 'dsh-skill-hub', reason: '技能中枢是纯界面插件' },
   { name: 'dsh-rewind-plugin', reason: '会话回滚只作用于本地会话' },
+  { name: 'dsh-turn-rewind', reason: '按轮回滚只作用于本地会话' },
+  { name: 'dsh-progress-rules', reason: '进度规则是纯本地会话侧的界面增强' },
   { name: 'dsh-memory-context-lab', reason: '记忆面板是纯界面插件' },
   { name: 'dsh-mnemon', reason: '记忆服务只服务本地会话' },
   { name: 'billion-context', reason: '上下文压缩只作用于本地会话' },
   { name: 'dsh-free-search', reason: '联网搜索依赖本地 API Key，远端内网不可用' }
 ])
+
+/**
+ * 默认「不同步到远端」的包名清单（全局配置 `defaultExcludeSyncPlugins` 的初值）。
+ *
+ * 与 `LOCAL_ONLY_PLUGINS` 的差别只有一条：**排除本插件自身**。
+ * 它永远不是同步候选（`collectPluginSpecs` 里硬排除），列进「默认排除」只会让
+ * 全局配置页多出一行永远没用的条目。
+ */
+export function defaultExcludeNames(): string[] {
+  return LOCAL_ONLY_PLUGINS.filter((entry) => entry.name !== '@yh4922/dsh-workspace').map((entry) => entry.name)
+}
 
 const LOCAL_ONLY_NAMES: ReadonlySet<string> = new Set(LOCAL_ONLY_PLUGINS.map((entry) => entry.name))
 

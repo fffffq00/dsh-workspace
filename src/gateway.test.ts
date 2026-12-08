@@ -15,6 +15,7 @@ import { RemoteConflictError, RemoteExistsError } from './sftp/remote-fs.js'
 import { createRuntime, DEFAULT_CONFIG, type WorkspaceRuntime } from './runtime.js'
 import { HOST_MANIFEST } from './wire/manifest.js'
 import { prefsFile } from './prefs.js'
+import { defaultExcludeNames } from './remote-server/plugin-catalog.js'
 import { buildDescriptors, ERROR_CODES, METHODS, makeCodec } from './wire/contract.js'
 import type { SaveHostInput } from './wire/dto.js'
 import type { ShellChannel } from './terminal/registry.js'
@@ -779,6 +780,18 @@ describe('添加工作区（createRemoteWorkspace / setTakeover）', () => {
     // 关闭开关不影响已有的忽略规则。
     await gw.setIgnore({ rules: ['dist'] })
     expect((await gw.getPrefs({})).takeoverAddWorkspace).toBe(false)
+  })
+
+  it('全局默认排除插件：默认预填、显式 [] 与恢复默认三态可区分', async () => {
+    const initial = (await gw.getPrefs({})).defaultExcludeSyncPlugins
+    expect(initial).toEqual(defaultExcludeNames())
+
+    expect((await gw.setDefaultExcludeSyncPlugins({ plugins: [] })).defaultExcludeSyncPlugins).toEqual([])
+    expect((await gw.getPrefs({})).defaultExcludeSyncPlugins).toEqual([])
+
+    expect((await gw.setDefaultExcludeSyncPlugins({ plugins: ['dsh-free-search'] })).defaultExcludeSyncPlugins).toEqual(['dsh-free-search'])
+
+    expect((await gw.setDefaultExcludeSyncPlugins({ plugins: null })).defaultExcludeSyncPlugins).toEqual(defaultExcludeNames())
   })
 })
 

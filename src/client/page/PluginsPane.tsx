@@ -16,7 +16,7 @@ import type { Translate } from '../context.js'
 import type { WorkspaceApi } from '../api.js'
 import type { RemotePluginsView } from '../../wire/remote-server.js'
 import type { RemoteWorkspaceView } from '../../wire/dto.js'
-import { isChecked, localOnlyReasonOf, setAllPlugins, splitGroups, toggleDisabled, togglePlugin, whitelistState } from '../workspace/plugin-view.js'
+import { isChecked, localOnlyReasonOf, setAllPlugins, splitGroups, toggleDisabled, toggleExclude, togglePlugin, whitelistState } from '../workspace/plugin-view.js'
 
 export interface PluginsPaneProps {
   t: Translate
@@ -88,9 +88,13 @@ export function PluginsPane(props: PluginsPaneProps) {
 
   const hostKey = selected?.server?.hostKey
   const available = view?.available ?? []
-  const state = whitelistState(view?.syncPlugins, available)
+  // 用「生效清单」而不是原始 syncPlugins：主机未定制白名单时，生效清单 = 全量减全局排除。
+  const checkedList = view?.effectiveSyncPlugins
+  const state = whitelistState(checkedList, available)
   const split = splitGroups(view?.groups ?? [])
   const disabled = view?.disabledPlugins ?? []
+  /** 该插件是否在全局「默认不同步」清单里。 */
+  const globallyExcluded = (name: string): boolean => (view?.defaultExcludeSyncPlugins ?? []).includes(name)
 
   /** 写主机级白名单（null = 恢复全量）。 */
   const saveWhitelist = async (plugins: string[] | null) => {
@@ -126,9 +130,22 @@ export function PluginsPane(props: PluginsPaneProps) {
     }
   }
 
+  /** 写全局「默认不同步」清单（快捷操作：把某个插件加入 / 移出全局排除）。 */
+  const saveGlobalExclude = async (next: string[]) => {
+    setBusy('global')
+    try {
+      await call('setDefaultExcludeSyncPlugins', { plugins: next })
+      await load(selected)
+      props.notify(t('plugins.saved'))
+    } catch (error) {
+      props.onError(error)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   /** 触发一次远端插件安装（只装白名单内的）。 */
-  const syncNow = async () => {
-    if (hostKey === undefined) return
+  const syncNow = async () => {    if (hostKey === undefined) return
     setBusy('install')
     try {
       await call('remoteServer', { op: 'action', action: 'sync-plugins', hostKey })
@@ -219,7 +236,9 @@ export function PluginsPane(props: PluginsPaneProps) {
 
           <section className="dshws-mem-settings">
             <div className="dshws-mem-hero-title">{t('plugins.section.sync')}</div>
-            <div className="dshws-mem-hint">{t('plugins.section.syncHint')}</div>
+            <div className="dshws-mem-hint">
+              {view?.syncPlugins !== undefined ? t('plugins.section.syncHintCustom') : t('plugins.section.syncHint')}
+            </div>
             <div className="dshws-mem-toolbar" style={{ marginTop: 8 }}>
               <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void saveWhitelist(setAllPlugins(available, true))}>
                 {t('plugins.all')}
@@ -233,6 +252,8 @@ export function PluginsPane(props: PluginsPaneProps) {
             ) : (
               available.map((name) => {
                 const reason = localOnlyReasonOf(view ?? undefined, name)
+                const excluded = globallyExcluded(name)
+                const custom = view?.syncPlugins !== undefined
                 return (
                   <div key={name} className="dshws-mem-row">
                     <div style={{ minWidth: 0 }}>
@@ -243,11 +264,22 @@ export function PluginsPane(props: PluginsPaneProps) {
                         </div>
                       ) : null}
                     </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy !== null}
+                      title={custom ? t('plugins.globalExcludeShadowed') : undefined}
+                      onClick={() =>
+                        void saveGlobalExclude(toggleExclude(view?.defaultExcludeSyncPlugins ?? [], name, !excluded))
+                      }
+                    >
+                      {excluded ? t('plugins.inGlobalExclude') : t('plugins.addGlobalExclude')}
+                    </Button>
                     <Switch
-                      checked={isChecked(view?.syncPlugins, name)}
+                      checked={isChecked(checkedList, name)}
                       label={name}
                       disabled={busy !== null}
-                      onChange={(next) => void saveWhitelist(togglePlugin(view?.syncPlugins, available, name, next))}
+                      onChange={(next) => void saveWhitelist(togglePlugin(checkedList, available, name, next))}
                     />
                   </div>
                 )

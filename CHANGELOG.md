@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### 全局「默认不同步插件」配置（新增）
+
+- `Prefs` 新增 `defaultExcludeSyncPlugins`：首次未设置时预填 `plugin-catalog.ts` 的纯本地/UI 插件名单（含 `dsh-progress-rules`、`dsh-turn-rewind` 等）；显式 `[]` 表示「什么都不排除、回到老的全量同步」，与「缺字段」严格区分；损坏的 prefs.json 整体回退默认。
+- 三层白名单联动：`effectiveSyncPlugins(config, defaults, available)` 统一三个消费点的语义——主机**未保存**显式 `syncPlugins` 时，前端展示与「立即同步插件」都按「全量减去全局默认排除」执行；一旦主机定制过 `syncPlugins`，则以主机白名单为准，全局排除不再参与。`host.ts` 的 `pluginSyncFor` / `pluginTools` 已改用该纯函数，`RemotePluginsView` 新增 `effectiveSyncPlugins` / `defaultExcludeSyncPlugins` 供界面显示真正勾选的那份。
+- 全局配置页新增「默认不同步插件」区块（列表 + 手动添加 / 移除 + 恢复默认），插件页每个插件行新增「加入 / 移出全局排除」快捷按钮；主机已自定义白名单时按钮 tooltip 说明全局排除不生效。新增 gateway op `setDefaultExcludeSyncPlugins`（`plugins: null` = 恢复默认）。
+- 测试：`prefs.test.ts`(6)、`config.test.ts` +7、`plugin-view.test.ts` +1、`gateway.test.ts` +1。
+
 ### 远端 DSH Server 模式（新增，默认关闭，老工作区行为完全不变）
 
 - 新增第三种工作区连接模式：创建远程工作区时可选「远端 DSH Server（完整代理）」或「远端 DSH Server（仅工具卸载）」。绑定里新增可选字段 `server`（`{ enabled, submode, remotePort?, localPort?, token?, autoSyncPlugins?, proxy?, installCommand?, workspaceSource?, dshBin? }`）；**没有该字段的旧绑定一律按原来的轻量 SSH（agentless）模式处理**，映射表与占位目录 meta 的旧格式不被改写（`src/remote-server/config.ts`、`src/workspace/bindings.ts`）。

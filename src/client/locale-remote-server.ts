@@ -172,7 +172,20 @@ export const REMOTE_SERVER_ZH: Record<string, string> = {
   'plugins.reason.self': '插件自身',
   'plugins.reason.ui': '纯界面插件',
   'plugins.reason.local': '依赖本机磁盘 / 凭据',
-  'plugins.count': '已启用 {enabled} / {total}'
+  'plugins.count': '已启用 {enabled} / {total}',
+  // 全局「默认不同步」清单
+  'plugins.addGlobalExclude': '加入全局排除',
+  'plugins.inGlobalExclude': '已全局排除',
+  'plugins.globalExcludeShadowed': '该主机已自定义白名单，全局排除对它不生效',
+  'plugins.section.syncHintCustom': '该主机已保存自己的白名单，全局默认排除不再影响它。',
+  'settings.defaultExclude': '默认不同步到远端的插件',
+  'settings.defaultExcludeHint': '这些插件不会同步到「未自定义白名单」的主机。主机一旦单独勾选过同步插件，就以主机自己的名单为准。',
+  'settings.defaultExcludeEmpty': '当前没有排除任何插件（同步全部）。',
+  'settings.defaultExcludeAdd': '添加',
+  'settings.defaultExcludePlaceholder': '输入包名，如 dsh-free-search',
+  'settings.defaultExcludeReset': '恢复默认排除列表',
+  'settings.defaultExcludeRemoving': '移除',
+  'settings.defaultExcludeSaved': '已保存'
 }
 
 export const REMOTE_SERVER_EN: Record<string, string> = {
@@ -345,5 +358,18 @@ export const REMOTE_SERVER_EN: Record<string, string> = {
   'plugins.reason.self': 'The plugin itself',
   'plugins.reason.ui': 'UI-only plugin',
   'plugins.reason.local': 'Needs local disk / credentials',
-  'plugins.count': '{enabled} of {total} enabled'
+  'plugins.count': '{enabled} of {total} enabled',
+  // Global "never sync by default" list
+  'plugins.addGlobalExclude': 'Exclude globally',
+  'plugins.inGlobalExclude': 'Globally excluded',
+  'plugins.globalExcludeShadowed': 'This host has a custom whitelist; the global exclusion does not apply here',
+  'plugins.section.syncHintCustom': 'This host has saved its own whitelist, so the global default exclusion no longer applies.',
+  'settings.defaultExclude': 'Plugins never synced to remotes by default',
+  'settings.defaultExcludeHint': 'These plugins are not synced to hosts without a custom whitelist. Once a host has its own selection, that selection wins.',
+  'settings.defaultExcludeEmpty': 'Nothing is excluded (all plugins are synced).',
+  'settings.defaultExcludeAdd': 'Add',
+  'settings.defaultExcludePlaceholder': 'Package name, e.g. dsh-free-search',
+  'settings.defaultExcludeReset': 'Restore default exclusion list',
+  'settings.defaultExcludeRemoving': 'Remove',
+  'settings.defaultExcludeSaved': 'Saved'
 }

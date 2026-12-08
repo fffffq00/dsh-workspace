@@ -157,6 +157,13 @@ export interface RemotePluginsView {
   groups: RemotePluginGroup[]
   /** 本工作区已禁用的插件。 */
   disabledPlugins: string[]
+  /**
+   * 界面真正勾选的那份清单：
+   * 主机已保存显式 `syncPlugins` → 就是它；否则 = `available` 减去 `defaultExcludeSyncPlugins`。
+   */
+  effectiveSyncPlugins: string[]
+  /** 全局「默认不同步到远端」清单（设置页维护，只对未定制白名单的主机生效）。 */
+  defaultExcludeSyncPlugins: string[]
   /** 远端是否可达（false 时 `groups` 为空，UI 展示「未连接」）。 */
   reachable: boolean
 }
