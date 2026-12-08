@@ -260,7 +260,24 @@ export class RemoteServerHost {
     }
   }
 
-  /** 全部状态（含未懒加载的主机：从绑定推出 idle）。 */
+  /**
+   * 设置 / 清除某主机的「远端安装代理」。
+   *
+   * 代理是**主机级**设置：同一台机器只跑一个远端进程，安装命令也只跑一次，
+   * 所以按 hostKey 一次性写回该主机下所有 Server 模式工作区，避免同主机不同工作区各存一份、
+   * 下次引导时用到哪一份全看绑定顺序。传空串 = 清除（写回时不保留字段，文件格式回到旧样子）。
+   */
+  setProxy(hostKey: string, proxy: string): void {
+    const trimmed = proxy.trim()
+    for (const binding of this.bindingsFor(hostKey)) {
+      if (binding.server === undefined) continue
+      const { proxy: _drop, ...rest } = binding.server
+      this.rt.bindings.setServer(binding.localPath, trimmed === '' ? rest : { ...rest, proxy: trimmed })
+    }
+    this.refreshBindings()
+  }
+
+  /** 该主机的全部状态（含未懒加载的主机：从绑定推出 idle）。 */
   statuses(): ServerStatus[] {
     this.refreshBindings()
     const live = new Map(this.service.statuses().map((s) => [s.hostKey, s]))
@@ -289,6 +306,7 @@ export class RemoteServerHost {
       submode: config.submode,
       ...(config.remotePort === undefined ? {} : { remotePort: config.remotePort }),
       ...(config.localPort === undefined ? {} : { localPort: config.localPort }),
+      ...(config.proxy === undefined ? {} : { proxy: config.proxy }),
       reconnectCount: 0
     }
   }

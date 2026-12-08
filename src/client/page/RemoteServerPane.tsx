@@ -46,6 +46,13 @@ export function RemoteServerPane(props: RemoteServerPaneProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [logs, setLogs] = useState<{ hostKey: string; text: string } | null>(null)
   const [loaded, setLoaded] = useState(false)
+  /**
+   * 每张卡片的「远端安装代理」草稿（按 hostKey 存）。
+   * 与状态里的 proxy 分开：用户正在输入时不能被 3 秒一次的轮询覆盖。
+   * 只记录**被编辑过**的主机，没编辑过的直接显示状态里的值。
+   */
+  const [proxyDrafts, setProxyDrafts] = useState<Record<string, string>>({})
+  const [proxySaving, setProxySaving] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -89,6 +96,29 @@ export function RemoteServerPane(props: RemoteServerPaneProps) {
       props.onError(error)
     } finally {
       setBusy(null)
+    }
+  }
+
+  /** 保存远端安装代理（空串 = 清除）。只改配置，下一次 ensure / restart 生效。 */
+  const saveProxy = async (hostKey: string, value?: string): Promise<void> => {
+    const next = value ?? proxyDrafts[hostKey]
+    if (next === undefined) return
+    setProxySaving(hostKey)
+    try {
+      const result = await api.call('remoteServer', { op: 'proxy', hostKey, proxy: next })
+      setStatuses(result.statuses)
+      props.onStatuses?.(result.statuses)
+      // 保存成功后清掉草稿，卡片回到「以状态为准」，之后轮询能正常刷新。
+      setProxyDrafts((cur) => {
+        const copy = { ...cur }
+        delete copy[hostKey]
+        return copy
+      })
+      props.notify(t('rs.proxy.saved'))
+    } catch (error) {
+      props.onError(error)
+    } finally {
+      setProxySaving(null)
     }
   }
 
@@ -162,6 +192,51 @@ export function RemoteServerPane(props: RemoteServerPaneProps) {
                 <pre className="dshws-mono">{logs.text === '' ? '—' : logs.text}</pre>
               </div>
             ) : null}
+
+            {/* 远端安装代理：主机级设置，只影响「远端下载 Node / 装 dsh / 装插件」这几条命令。 */}
+            <div className="dshws-rs-proxy">
+              <div className="dshws-rs-proxy-head">
+                <span className="dshws-rs-proxy-title">{t('rs.proxy.install')}</span>
+                {status.proxy !== undefined && status.proxy !== '' ? (
+                  <span className="dshws-rs-proxy-current dshws-mono" title={status.proxy}>
+                    {t('rs.proxy.current')}: {status.proxy}
+                  </span>
+                ) : null}
+              </div>
+              <div className="dshws-rs-proxy-row">
+                <input
+                  className="dshws-input dshws-mono"
+                  value={proxyDrafts[status.hostKey] ?? status.proxy ?? ''}
+                  maxLength={2000}
+                  spellCheck={false}
+                  placeholder="http://10.7.26.129:7890"
+                  onChange={(e) => setProxyDrafts((cur) => ({ ...cur, [status.hostKey]: e.target.value }))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void saveProxy(status.hostKey)
+                  }}
+                />
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={proxySaving === status.hostKey || proxyDrafts[status.hostKey] === undefined}
+                  onClick={() => void saveProxy(status.hostKey)}
+                >
+                  {t('rs.proxy.save')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={proxySaving === status.hostKey || (status.proxy ?? '') === ''}
+                  onClick={() => {
+                    setProxyDrafts((cur) => ({ ...cur, [status.hostKey]: '' }))
+                    void saveProxy(status.hostKey, '')
+                  }}
+                >
+                  {t('rs.proxy.clear')}
+                </Button>
+              </div>
+              <div className="dshws-pk-rail-note">{t('rs.proxy.sshNote')}</div>
+            </div>
           </section>
         )
       })}

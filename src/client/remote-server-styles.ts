@@ -23,6 +23,20 @@ export const REMOTE_SERVER_CSS = `
 }
 .dshws-link-btn:hover { text-decoration: underline; }
 
+/* 主机卡片里的「远端安装代理」块：一行输入 + 保存 / 清除。 */
+.dshws-rs-proxy {
+  display: flex; flex-direction: column; gap: 6px; padding-top: 8px;
+  border-top: 1px dashed var(--dsw-alias-border-secondary);
+}
+.dshws-rs-proxy-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.dshws-rs-proxy-title { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.dshws-rs-proxy-current {
+  font-size: 12px; color: var(--dsw-alias-label-tertiary);
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dshws-rs-proxy-row { display: flex; align-items: center; gap: 8px; }
+.dshws-rs-proxy-row .dshws-input { flex: 1; min-width: 0; }
+
 /* 远端服务分区：一张主机卡片，状态点 + 端口 + 运维按钮。 */
 .dshws-remote-server { display: flex; flex-direction: column; gap: 12px; padding: 4px 0 16px; }
 .dshws-rs-card {

@@ -35,6 +35,8 @@ export interface ServerStatus {
   detail?: string
   /** 失败发生在哪个阶段。 */
   errorStage?: BootstrapStage
+  /** 当前生效的远端安装代理（空 = 不使用代理）。 */
+  proxy?: string
   reconnectCount: number
   lastError?: string
   /** 远端日志尾部（仅错误时填充，供前端展开）。 */
@@ -167,6 +169,7 @@ export class RemoteServerService {
             ...(entry.progress.detail === undefined ? {} : { detail: entry.progress.detail })
           }),
       ...(entry.errorStage === undefined ? {} : { errorStage: entry.errorStage }),
+      ...(entry.config.proxy === undefined ? {} : { proxy: entry.config.proxy }),
       reconnectCount: 0,
       ...(entry.lastError === undefined ? {} : { lastError: entry.lastError }),
       ...(entry.logTail === undefined ? {} : { logTail: entry.logTail })

@@ -227,7 +227,12 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
   const [mode, setMode] = useState<WireConnectionMode>('agentless')
   const [syncPlugins, setSyncPlugins] = useState(true)
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  /** 远端安装代理：只作用于「远端下载 Node / 装 dsh / 装插件」的命令，与主机 SSH 出站代理无关。 */
   const [proxy, setProxy] = useState('')
+  /** 用户动过代理输入框后，不再用已存配置回填（避免覆盖正在编辑的内容）。 */
+  const proxyTouched = useRef(false)
+  /** 已经回填过的主机（每台主机只读一次绑定，来回切主机不重复请求）。 */
+  const proxyPrefilled = useRef(new Set<string>())
   const [installCommand, setInstallCommand] = useState('')
   const [sourceKind, setSourceKind] = useState<'tarball' | 'git' | 'npm'>('tarball')
   const [sourceValue, setSourceValue] = useState('')
@@ -309,6 +314,10 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
     setMkdirRequest(0)
     setPrep(null)
     setPrepStatus(null)
+    // 每次打开都重新回填代理：上一次填了没保存的输入不该留到下一次。
+    proxyTouched.current = false
+    proxyPrefilled.current.clear()
+    setProxy('')
     const remembered = localStorage.getItem(SOURCE_KEY) === 'remote' ? localStorage.getItem(HOST_KEY) : null
     setSource(remembered !== null && remembered !== '' ? { kind: 'remote', hostId: remembered } : { kind: 'local' })
     setRemotePhase(remembered !== null && remembered !== '' ? { hostId: remembered, phase: 'connecting' } : null)
@@ -374,6 +383,9 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
     setSource(next)
     localStorage.setItem(SOURCE_KEY, next.kind)
     if (next.kind === 'remote') localStorage.setItem(HOST_KEY, next.hostId)
+    // 换了主机 / 换了位置：代理输入框回到「未编辑」状态，让新主机的已存代理能回填。
+    proxyTouched.current = false
+    if (next.kind !== 'remote') setProxy('')
     // 同一台主机已连上时再点它只是回到起始目录，不再显示「连接中」。
     setRemotePhase((cur) =>
       next.kind !== 'remote' ? null : cur !== null && cur.hostId === next.hostId && cur.phase === 'ready' ? cur : { hostId: next.hostId, phase: 'connecting' }
@@ -615,6 +627,32 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
       if (timer !== undefined) clearInterval(timer)
     }
   }, [prep, api])
+
+  /**
+   * 远端安装代理回填：同主机已有 Server 模式工作区时，把它记住的代理填进来。
+   * 代理是主机级设置（一个远端进程只装一次），所以随便取该主机任一 Server 工作区即可。
+   * 只在用户还没动过输入框、且该主机还没回填过时执行 —— 来回切主机不会把正在编辑的内容冲掉。
+   */
+  useEffect(() => {
+    if (prep !== null) return
+    if (source.kind !== 'remote' || mode === 'agentless') return
+    const hostId = source.hostId
+    if (proxyTouched.current || proxyPrefilled.current.has(hostId)) return
+    proxyPrefilled.current.add(hostId)
+    let alive = true
+    void api
+      .call('remoteWorkspaces', {})
+      .then((r) => {
+        if (!alive || proxyTouched.current) return
+        const hit = r.workspaces.find((w) => w.hostId === hostId && w.server?.enabled === true)
+        const saved = hit?.server?.proxy
+        if (saved !== undefined && saved !== '') setProxy(saved)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [api, source, mode, prep])
 
   /** 关闭弹窗并继续：workspace 已经建好，引导在宿主端继续跑（全局状态条兜底显示）。 */
   const finishPrep = (openRemote: boolean): void => {
@@ -947,23 +985,26 @@ export function AddWorkspaceFlow(props: AddWorkspaceFlowProps) {
                   {t('rs.syncPlugins')}
                 </label>
                 <div className="dshws-pk-rail-note">{t('rs.syncPlugins.hint')}</div>
+                <label className="dshws-add-row">
+                  <span>{t('rs.proxy.install')}</span>
+                  <input
+                    className="dshws-input dshws-mono"
+                    value={proxy}
+                    maxLength={2000}
+                    spellCheck={false}
+                    placeholder="http://10.7.26.129:7890"
+                    onChange={(e) => {
+                      proxyTouched.current = true
+                      setProxy(e.target.value)
+                    }}
+                  />
+                </label>
+                <div className="dshws-pk-rail-note">{t('rs.proxy.install.hint')}</div>
                 <button type="button" className="dshws-link-btn" onClick={() => setAdvancedOpen((v) => !v)}>
                   {t('rs.advanced')}
                 </button>
                 {advancedOpen ? (
                   <div className="dshws-add-advanced">
-                    <label className="dshws-add-row">
-                      <span>{t('rs.proxy')}</span>
-                      <input
-                        className="dshws-input dshws-mono"
-                        value={proxy}
-                        maxLength={2000}
-                        spellCheck={false}
-                        placeholder="http://10.7.26.129:7890"
-                        onChange={(e) => setProxy(e.target.value)}
-                      />
-                    </label>
-                    <div className="dshws-pk-rail-note">{t('rs.proxy.hint')}</div>
                     <label className="dshws-add-row">
                       <span>{t('rs.installCommand')}</span>
                       <input

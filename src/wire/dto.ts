@@ -319,6 +319,12 @@ export type RemoteServerInput =
    * 返回时引导已经在后台跑，前端靠 status 轮询看进度；不阻塞创建流程。
    */
   | { op: 'warm'; hostKey: string }
+  /**
+   * 设置某主机的「远端安装代理」（`HTTP_PROXY` / `HTTPS_PROXY`，只在远端装 dsh / 插件时内联）。
+   * 按 hostKey 一次性写回该主机下所有 Server 模式工作区 —— 代理是主机级设置，同主机共享一个远端进程。
+   * 传空串表示清除代理。
+   */
+  | { op: 'proxy'; hostKey: string; proxy: string }
 
 /** 远端 Server 模式的输出。 */
 export interface RemoteServerOutput {

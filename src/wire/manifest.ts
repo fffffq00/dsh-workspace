@@ -243,7 +243,9 @@ function remoteServerSchema() {
     /** 修改某个远程工作区的连接模式（不改路径，只改 serverMode）。 */
     z.object({ op: z.literal('configure'), localPath: z.string().min(1).max(4096), serverMode: serverMode.nullable() }).strict(),
     /** 后台开始引导（不等待结果）：创建弹窗确认后立即调用，进度靠 status 轮询。 */
-    z.object({ op: z.literal('warm'), hostKey }).strict()
+    z.object({ op: z.literal('warm'), hostKey }).strict(),
+    /** 设置 / 清除该主机的远端安装代理（空串 = 清除）。 */
+    z.object({ op: z.literal('proxy'), hostKey, proxy: z.string().trim().max(2000) }).strict()
   ])
 }
 

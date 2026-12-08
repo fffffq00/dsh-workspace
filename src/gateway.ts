@@ -102,6 +102,7 @@ function toStatusView(svc: RemoteServerHost): (status: ServerStatus) => RemoteSe
     ...(status.stage === undefined ? {} : { stage: status.stage }),
     ...(status.detail === undefined ? {} : { detail: status.detail }),
     ...(status.errorStage === undefined ? {} : { errorStage: status.errorStage }),
+    ...(status.proxy === undefined ? {} : { proxy: status.proxy }),
     reconnectCount: status.reconnectCount,
     ...(status.lastError === undefined ? {} : { lastError: status.lastError }),
     ...(status.logTail === undefined ? {} : { logTail: status.logTail }),
@@ -1174,6 +1175,13 @@ export class WorkspaceGateway extends RemoteService {
           this.rt.log.warn('', 'remote-server', `远端 Server 后台引导失败：${error instanceof Error ? error.message : String(error)}`)
         })
         return { statuses: started }
+      }
+      if (input.op === 'proxy') {
+        // 远端安装代理是主机级设置：一次写回该主机下所有 Server 模式工作区。
+        // 只改配置、不触发网络动作 —— 下一次 ensure / restart 时才生效。
+        svc.setProxy(input.hostKey, input.proxy)
+        this.rt.log.info('', 'remote-server', `远端安装代理已${input.proxy.trim() === '' ? '清除' : '设置为'}：${input.hostKey}`)
+        return { statuses: svc.statuses().map(toStatusView(svc)) }
       }
       const result = await svc.action(input.hostKey, input.action)
       return {

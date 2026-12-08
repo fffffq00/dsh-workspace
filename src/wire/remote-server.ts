@@ -49,6 +49,11 @@ export interface RemoteServerStatusView {
   logTail?: string
   /** 失败发生在哪个阶段。 */
   errorStage?: WireServerStage
+  /**
+   * 当前生效的远端安装代理（`HTTP_PROXY` / `HTTPS_PROXY`），空 = 不用代理。
+   * 注意这是「远端装 dsh / 插件时」用的代理，与主机 SSH 连接自身的出站代理无关。
+   */
+  proxy?: string
   /** 该主机下挂了多少个工作区（多工作区复用提示）。 */
   workspaces: number
 }

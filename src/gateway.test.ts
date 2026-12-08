@@ -665,6 +665,71 @@ describe('添加工作区（createRemoteWorkspace / setTakeover）', () => {
       rt.remoteServer = before
     }
   })
+  it('远端 Server 模式：proxy op 把安装代理写回同主机所有 Server 工作区；空串清除', async () => {
+    const saved = await gw.saveHost(host({ auth: { kind: 'agent' }, port: 32093, hostname: '10.7.30.150' }))
+    rt.files.statPath = async () => ({ type: 'dir', size: 0, mtimeMs: 0 })
+    rt.pool.acquire = async () => {
+      throw new Error('offline')
+    }
+    const first = await gw.createRemoteWorkspace({
+      hostId: saved.id,
+      remotePath: '/root/workspace/a',
+      title: 'a',
+      serverMode: { enabled: true, submode: 'full-proxy' }
+    })
+    const second = await gw.createRemoteWorkspace({ hostId: saved.id, remotePath: '/root/workspace/b', title: 'b' })
+    expect(second.localPath).not.toBe(first.localPath)
+
+    // 测试运行时没有装配真实服务：用一个最小门面验证网关转发与「主机级写回」语义。
+    const hostKey = 'root@10.7.30.150:32093'
+    const calls: Array<[string, string]> = []
+    const fake = {
+      hostKey: () => hostKey,
+      bindingsFor: () => rt.bindings.list().filter((b) => b.hostId === saved.id && b.server !== undefined),
+      refreshBindings: () => undefined,
+      statuses: () => [],
+      setProxy: (key: string, proxy: string) => {
+        calls.push([key, proxy])
+        const trimmed = proxy.trim()
+        for (const b of rt.bindings.list()) {
+          if (b.hostId !== saved.id || b.server === undefined) continue
+          const { proxy: _drop, ...rest } = b.server
+          rt.bindings.setServer(b.localPath, trimmed === '' ? rest : { ...rest, proxy: trimmed })
+        }
+      }
+    }
+    const before = rt.remoteServer
+    rt.remoteServer = fake as never
+    try {
+      const created = await gw.createRemoteWorkspace({ hostId: saved.id, remotePath: '/root/workspace/c', title: 'c' })
+      expect(created.hostKey).toBe(hostKey)
+
+      await gw.remoteServer({ op: 'proxy', hostKey, proxy: '  http://10.7.26.129:7890  ' })
+      expect(calls).toEqual([[hostKey, '  http://10.7.26.129:7890  ']])
+      const bindings = rt.bindings.list().filter((b) => b.hostId === saved.id)
+      expect(bindings.length).toBe(3)
+      // 主机级设置：同主机所有 Server 工作区都拿到同一份代理（首尾空格由宿主侧裁掉）。
+      for (const b of bindings) expect(b.server?.proxy).toBe('http://10.7.26.129:7890')
+
+      // 空串 = 清除：字段被删掉，回到旧文件格式，其它字段不动。
+      await gw.remoteServer({ op: 'proxy', hostKey, proxy: '' })
+      for (const b of rt.bindings.list().filter((x) => x.hostId === saved.id)) {
+        expect(b.server?.proxy).toBeUndefined()
+        expect(b.server?.enabled).toBe(true)
+      }
+    } finally {
+      rt.remoteServer = before
+    }
+
+    // 输入校验：代理长度上限；空串合法（表示清除）。
+    const d = HOST_MANIFEST.invocations.find((x) => x.method === 'remoteServer') as {
+      parameters: Array<{ codec: { schema: { parse(v: unknown): unknown } } }>
+    }
+    const schema = d.parameters[0]?.codec.schema
+    expect(() => schema?.parse({ op: 'proxy', hostKey, proxy: 'x'.repeat(2001) })).toThrow()
+    expect(() => schema?.parse({ op: 'proxy', hostKey, proxy: '' })).not.toThrow()
+  })
+
   it('presentedFile：交付卡片里的远程文件 → 远程路径；本机文件 / 非远程会话 / 无效事件 → null', async () => {
     const saved = await gw.saveHost(host({ auth: { kind: 'agent' } }))
     rt.files.statPath = async () => ({ type: 'dir', size: 0, mtimeMs: 0 })
