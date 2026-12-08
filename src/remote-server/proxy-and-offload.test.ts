@@ -1,4 +1,4 @@
-﻿/*
+/*
  * @Description: 代理与工具卸载测试（头/token 重写、HTTP/WS 转发、Schema 发现与调用转发）
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/remote-server/proxy-and-offload.test.ts
@@ -365,7 +365,13 @@ describe('远端 offload 端点', () => {
         body: JSON.stringify({ name: 'codegraph', args: {} })
       })
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ error: { message: '图未建立', code: 'GRAPH_EMPTY' } })
+      const body = (await res.json()) as { error: { message: string; code?: string; name?: string; stack?: string } }
+      // 消息与 code 原样；name/stack 也一并回传，本地才能还原错误身份。
+      expect(body.error.message).toBe('图未建立')
+      expect(body.error.code).toBe('GRAPH_EMPTY')
+      expect(body.error.name).toBe('Error')
+      expect(typeof body.error.stack).toBe('string')
+      expect(body.error.stack).toContain('图未建立')
     })
   })
 
@@ -850,5 +856,155 @@ describe('注册后回查（确认远端版本真的生效）', () => {
       log: (message) => logs.push(message)
     })
     expect(registration.skipped).toEqual([])
+  })
+})
+
+describe('输出 schema 与错误身份透传（与本地调用等价）', () => {
+  /**
+   * 这是实机 bug 的回归用例：`code_index` 远端声明 output.schema 为 `{ type: 'string' }`，
+   * 本地却写死 `{ type: 'object' }`，导致宿主校验报
+   * `tool "code_index" returned invalid output: "value" must be an object`。
+   */
+  function capture(schemas: readonly RemoteToolSchema[]) {
+    const definitions: Array<{ name: string; output: { schema: unknown; render: (a: unknown, v: unknown) => unknown } }> = []
+    const registration = registerOffloadTools({
+      registry: {
+        register(definition) {
+          definitions.push(definition as never)
+          return () => undefined
+        }
+      },
+      schemas,
+      transport: {
+        async list() {
+          return [...schemas]
+        },
+        async call() {
+          return 'ok'
+        }
+      }
+    })
+    return { definitions, registration }
+  }
+
+  it('字符串输出工具沿用远端 {type:"string"}，不再被本地误判', () => {
+    const { definitions } = capture([
+      { name: 'code_index', description: 'd', parameters: { type: 'object' }, output: { type: 'string' } }
+    ])
+    expect(definitions[0]?.output.schema).toEqual({ type: 'string' })
+  })
+
+  it('数组输出工具沿用远端 {type:"array", items}', () => {
+    const { definitions } = capture([
+      {
+        name: 'code_search',
+        description: 'd',
+        parameters: { type: 'object' },
+        output: { type: 'array', items: { type: 'string' } }
+      }
+    ])
+    expect(definitions[0]?.output.schema).toEqual({ type: 'array', items: { type: 'string' } })
+  })
+
+  it('对象输出工具与远端声明一致', () => {
+    const { definitions } = capture([
+      {
+        name: 'cbm_arch',
+        description: 'd',
+        parameters: { type: 'object' },
+        output: { type: 'object', properties: { nodes: { type: 'number' } }, required: ['nodes'] }
+      }
+    ])
+    expect(definitions[0]?.output.schema).toEqual({
+      type: 'object',
+      properties: { nodes: { type: 'number' } },
+      required: ['nodes']
+    })
+  })
+
+  it('远端没给 output 时退化为 {}（接受任意无损 JSON，不误判）', () => {
+    const { definitions } = capture([{ name: 'codegraph', description: 'd', parameters: { type: 'object' } }])
+    expect(definitions[0]?.output.schema).toEqual({})
+  })
+
+  it('远端给了宿主不支持的 schema 关键字时也退化为 {}，不让 register 抛错', () => {
+    const { definitions, registration } = capture([
+      {
+        name: 'code_context',
+        description: 'd',
+        parameters: { type: 'object' },
+        // $ref / format 不在宿主支持的子集里，直接用会被 assertSupportedJsonSchema 拒绝
+        output: { type: 'object', properties: { a: { $ref: '#/x' } }, format: 'x' }
+      }
+    ])
+    expect(definitions[0]?.output.schema).toEqual({})
+    expect(registration.skipped).toEqual([])
+  })
+
+  it('schema 深拷贝：同一份远端清单被多个会话注册时互不共享对象', () => {
+    const shared: RemoteToolSchema = {
+      name: 'code_search',
+      description: 'd',
+      parameters: { type: 'object' },
+      output: { type: 'array', items: { type: 'string' } }
+    }
+    const first = capture([shared]).definitions[0]
+    const second = capture([shared]).definitions[0]
+    expect(first?.output.schema).toEqual(second?.output.schema)
+    expect(first?.output.schema).not.toBe(shared.output)
+  })
+
+  it('远端错误保留原始 name 与 stack（调用方可按错误类型分支）', async () => {
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            error: {
+              message: '索引正在重建',
+              code: 'INDEX_BUSY',
+              name: 'IndexBusyError',
+              stack: 'IndexBusyError: 索引正在重建\n    at remote.js:1:1'
+            }
+          })
+        )
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    try {
+      const transport = createHttpTransport({ localPort: (server.address() as AddressInfo).port, token: 't' })
+      const error = await transport.call('code_index', {}).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(OffloadError)
+      const offloadError = error as OffloadError
+      expect(offloadError.name).toBe('IndexBusyError')
+      expect(offloadError.code).toBe('INDEX_BUSY')
+      expect(offloadError.message).toBe('索引正在重建')
+      expect(offloadError.stack).toContain('remote.js:1:1')
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('远端没给 name 时仍保持 OffloadError 身份', async () => {
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: '未知失败' } }))
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    try {
+      const transport = createHttpTransport({ localPort: (server.address() as AddressInfo).port, token: 't' })
+      const error = (await transport.call('x', {}).catch((e: unknown) => e)) as OffloadError
+      expect(error).toBeInstanceOf(OffloadError)
+      expect(error.name).toBe('OffloadError')
+      expect(error.code).toBeUndefined()
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

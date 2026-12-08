@@ -4,7 +4,7 @@
  * @FilePath: /dsh-workspace/src/gateway.ts
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { RemoteError, RemoteService, remoteErrorOf } from './wire/remote.js'
 import type { WorkspaceRuntime } from './runtime.js'
@@ -626,6 +626,13 @@ export class WorkspaceGateway extends RemoteService {
     const dir = this.rt.web.assetsDir
     if (dir === undefined) throw new Error('编辑器资源目录未设置。')
     const file = path.join(dir, name)
+    // 这里必须给「构建产物缺失」一条自己的错误：早先用 statSync 直读，ENOENT 会被 guard/toRemote
+    // 统一改写成「路径不存在（可能已被删除或移动）」，前端看起来像是文件被删了，实际只是没跑构建脚本。
+    if (!existsSync(file)) {
+      throw new Error(
+        `编辑器资源缺失：${file}。请先执行 pnpm run build:monaco 生成 lib/assets（完整构建用 pnpm run build）。`
+      )
+    }
     const stat = statSync(file)
     const version = `${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}`
     const cached = this.assetCache.get(name)

@@ -49,6 +49,12 @@
   - **装好但没加载**：`dsh plugin add` 只写 `dependencies`，**不会**把新包加进 `dsh.profile.bundles`，而 profile 只加载 bundles 里列出的包 —— 于是插件装好、进程重启，端点依然 404。DSH 自己在 `dsh-plugin-manager` 的 `reconcile()` 里做这件事，但 `dsh plugin add` 走 pnpm 直通绕过了它。新增 `registerBundleCommand()`：用 node 读改写 profile 的 `package.json`（幂等，已在列表则不动），安装成功后自动执行。
   - 另外两处配套修复：`installWorkspace` 改为返回 `boolean`（是否本次真装了），引导器据此在「新装 + 已有存活进程」时主动 `stop()`，否则复用的旧进程里没有插件；插件逐个安装的超时从 `INSTALL_TIMEOUT_MS`（10 分钟）改为 `PLUGIN_INSTALL_TIMEOUT_MS`（120 秒），「立即同步插件」按钮不再卡十分钟。
   - 测试：新增 `src/remote-server/runtime.test.ts`（8 条）与 `src/remote-server/workspace-install.test.ts`（7 条，含包名注入转义、幂等、不硬编码 `/root`、不依赖 jq）。
+- 修复：**`tool-offload` 下 `code_index` / `code_search` 报 `tool "code_index" returned invalid output: "value" must be an object`**。远端执行其实成功了，是本地注册时把 `output.schema` 写死成 `{ type: 'object' }`，而宿主 `dsh-tools` 会用这份 schema 校验工具返回值：`dsh-code-index` 的 `code_index` 返回多行字符串（`{ type: 'string' }`）、`code_search` 返回命中数组（`{ type: 'array' }`），于是被判非法；`cbm_arch` 恰好返回对象才侥幸通过。现在改为**沿用远端声明的 `output.schema`**（深拷贝，多个会话互不共享），远端没给或给了宿主不支持的子集（如 `$ref` / `format`）时退化为 `{}` —— 宿主对空 schema 只要求「无损 JSON」，不会再误判任何返回值（`src/remote-server/offload.ts`）。
+- 改进：**远端错误原样透传**。`/_dshws_tools/call` 的 `error` 现在除 `message` / `code` 外还带 `name` 与 `stack`，本地据此还原同名错误（例如 `IndexBusyError`）并保留远端栈帧，调用方可以按错误类型分支，而不是永远只看到 `OffloadError`（`src/remote-server/offload.ts`、`offload-route.ts`）。
+- 测试：`proxy-and-offload.test.ts` 新增 8 条（字符串 / 数组 / 对象输出 schema 沿用、缺省与不支持子集退化为 `{}`、schema 深拷贝、远端错误 `name` / `stack` 透传、无 `name` 时保持 `OffloadError` 身份），共 42 条。
+- 构建：`scripts/` 纳入版本库（此前被 `.gitignore` 忽略，导致 clone 后 `pnpm run build` 缺脚本），`build` / `bundle` 改为 `pnpm run build:monaco` / `build:viewers` / `build:mobile` 串行调用；移除已不存在的 `check:host` / `verify:viewers` / `pack:dev` / `release` 脚本。
+- 修复：编辑器静态资源缺失时的报错不再误导。`editorAsset` 先用 `existsSync` 判断，缺 `lib/assets` 时明确提示「请先执行 `pnpm run build:monaco`」，而不是被 guard 改写成「路径不存在（可能已被删除或移动）」（`src/gateway.ts`）。
+
 ## 0.14.0（2026-11-23）
 
 - 新增：独立的手机 H5 页面 `/dsh-workspace/m/`（只能经「远程访问」反向代理打开，受登录 cookie 保护，本机直连返回 404）。不加载宿主 Web 外壳，自带 React 独立打包、按面板分片懒加载并预压缩 gzip，首屏入口 gzip 约 56KB（原外壳主包约 970KB 且未压缩）。手机访问首页时代理 302 跳到 H5；页面菜单「切换桌面版」写入 `dshws_desktop` cookie，30 天内不再跳转。

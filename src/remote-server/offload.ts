@@ -26,7 +26,14 @@ export interface RemoteToolSchema {
   name: string
   description: string
   parameters: unknown
-  /** 输出 schema（可选；远端能给出时本地用它渲染结果）。 */
+  /**
+   * 远端声明的输出 schema。
+   *
+   * 必须原样用于本地注册 —— `dsh-tools` 在工具返回后用 `output.schema` 校验 value，
+   * 写死一个 `{ type: 'object' }` 会让所有返回字符串/数组的工具（`code_index` 是
+   * `{ type: 'string' }`、`code_search` 是 `{ type: 'array' }`）在本地被误判为
+   * `"value" must be an object`，明明远端执行成功却报错。
+   */
   output?: unknown
 }
 
@@ -55,14 +62,22 @@ export interface OffloadClientOptions {
 const DEFAULT_TIMEOUT_MS = 20_000
 const DEFAULT_CALL_TIMEOUT_MS = 300_000
 
-/** 远端返回的错误（保留 code 供上层区分）。 */
+/**
+ * 远端返回的错误（保留 code 供上层区分）。
+ *
+ * 远端工具抛的异常要**原样**到本地：错误类型名、消息、code、栈都照搬，
+ * 否则本地看到的永远是「OffloadError: xxx」，丢掉插件自己定义的错误身份
+ * （例如 dsh-code-index 的 `IndexBusyError`），调用方没法按类型分支处理。
+ */
 export class OffloadError extends Error {
   constructor(
     message: string,
-    readonly code: string | undefined
+    readonly code: string | undefined,
+    options: { name?: string; stack?: string } = {}
   ) {
     super(message)
-    this.name = 'OffloadError'
+    this.name = options.name ?? 'OffloadError'
+    if (options.stack !== undefined) this.stack = options.stack
   }
 }
 
@@ -136,11 +151,15 @@ export function createHttpTransport(options: OffloadClientOptions): OffloadTrans
       } catch {
         throw new OffloadError(`远端工具返回了非 JSON 响应（HTTP ${res.status}）：${res.text.slice(0, 500)}`, 'OFFLOAD_BAD_PAYLOAD')
       }
-      const obj = parsed as { value?: unknown; error?: { message?: unknown; code?: unknown } }
+      const obj = parsed as { value?: unknown; error?: { message?: unknown; code?: unknown; name?: unknown; stack?: unknown } }
       if (obj.error !== undefined) {
         const message = typeof obj.error.message === 'string' ? obj.error.message : '远端工具执行失败'
         const code = typeof obj.error.code === 'string' ? obj.error.code : undefined
-        throw new OffloadError(message, code)
+        // 原样还原远端错误的身份：类型名与栈都照搬，调用方才能按错误类型分支。
+        throw new OffloadError(message, code, {
+          ...(typeof obj.error.name === 'string' && obj.error.name !== '' ? { name: obj.error.name } : {}),
+          ...(typeof obj.error.stack === 'string' && obj.error.stack !== '' ? { stack: obj.error.stack } : {})
+        })
       }
       if (res.status !== 200) throw new OffloadError(`远端工具执行失败（HTTP ${res.status}）`, 'OFFLOAD_CALL_FAILED')
       return obj.value
@@ -274,7 +293,9 @@ export function registerOffloadTools(options: OffloadRegistrationOptions): Offlo
         description: schema.description,
         parameters: schema.parameters,
         output: {
-          schema: { type: 'object' },
+          // 必须沿用远端声明的输出 schema：宿主按它校验 value，
+          // 写死 object 会把字符串/数组返回值判成非法（见 outputSchemaOf 注释）。
+          schema: outputSchemaOf(schema),
           render: (_args: unknown, value: unknown) => renderValue(value)
         },
         execute: async (args: unknown, exec: { signal: AbortSignal }) => {
@@ -355,6 +376,83 @@ export function registerOffloadTools(options: OffloadRegistrationOptions): Offlo
       disposers.length = 0
     }
   }
+}
+
+/**
+ * dsh-tools 支持的 JSON Schema 子集（与宿主 `assertSupportedJsonSchema` 保持一致）。
+ * 超出子集的 schema 会被 `register()` 直接拒绝，所以本地必须先自查。
+ */
+const SCHEMA_CONSTRAINTS = new Set([
+  'type',
+  'oneOf',
+  'properties',
+  'required',
+  'additionalProperties',
+  'items',
+  'enum',
+  'const'
+])
+const SCHEMA_ANNOTATIONS = new Set(['description', 'title', 'default', 'examples'])
+const SCHEMA_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null'])
+
+/** 判断一份 schema 是否落在宿主支持的子集内（只做结构判断，不做语义校验）。 */
+function isSupportedSchema(value: unknown, seen = new Set<object>()): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  if (seen.has(value)) return false
+  seen.add(value)
+  const node = value as Record<string, unknown>
+  for (const key of Object.keys(node)) {
+    if (SCHEMA_CONSTRAINTS.has(key) || SCHEMA_ANNOTATIONS.has(key)) continue
+    return false
+  }
+  if ('type' in node && (typeof node.type !== 'string' || !SCHEMA_TYPES.has(node.type))) return false
+  if ('type' in node && 'oneOf' in node) return false
+  if ('description' in node && typeof node.description !== 'string') return false
+  if ('title' in node && typeof node.title !== 'string') return false
+  if ('oneOf' in node) {
+    if (!Array.isArray(node.oneOf)) return false
+    if (node.oneOf.some((item) => !isSupportedSchema(item, seen))) return false
+  }
+  if ('properties' in node) {
+    const properties = node.properties
+    if (typeof properties !== 'object' || properties === null || Array.isArray(properties)) return false
+    for (const child of Object.values(properties)) {
+      if (!isSupportedSchema(child, seen)) return false
+    }
+  }
+  if ('additionalProperties' in node) {
+    const extra = node.additionalProperties
+    if (typeof extra !== 'boolean' && !isSupportedSchema(extra, seen)) return false
+  }
+  if ('items' in node && !isSupportedSchema(node.items, seen)) return false
+  if ('required' in node) {
+    if (!Array.isArray(node.required) || node.required.some((item) => typeof item !== 'string')) return false
+  }
+  if ('enum' in node && !Array.isArray(node.enum)) return false
+  return true
+}
+
+/**
+ * 决定本地注册用的 output.schema。
+ *
+ * 远端工具的输出类型千差万别（`code_index` 是 string、`code_search` 是 array、
+ * `cbm_arch` 是 object）。写死 `{ type: 'object' }` 会让宿主在工具返回后校验失败，
+ * 报 `tool "x" returned invalid output: "value" must be an object` —— 明明远端执行成功。
+ * 因此：能安全复用远端 schema 就复用；否则退化为 `{}`（宿主对空 schema 只要求无损 JSON）。
+ */
+function outputSchemaOf(schema: RemoteToolSchema): unknown {
+  const declared = schema.output
+  if (declared !== undefined && isSupportedSchema(declared)) return cloneJson(declared)
+  return {}
+}
+
+/** 深拷贝纯 JSON 值（远端 schema 会跨请求复用，不能把同一对象交给宿主）。 */
+function cloneJson<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map((item) => cloneJson(item)) as unknown as T
+  const out: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) out[key] = cloneJson(item)
+  return out as T
 }
 
 /** 把任意 JSON 结果渲染成模型可读的文本块。 */

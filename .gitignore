@@ -13,7 +13,6 @@ src/client/terminal/xterm-css.generated.ts
 .docs/
 .preview/
 .tasks/
-scripts/
 
 # 系统 / 编辑器
 .DS_Store

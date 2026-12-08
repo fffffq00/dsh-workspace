@@ -1,0 +1,169 @@
+/*
+ * @Description: 把 monaco-editor 的 ESM 源码打成两份经典脚本，产出 lib/assets/{monaco.js,editor.worker.js}
+ * @Author: YangHeng
+ * @FilePath: /dsh-workspace/scripts/build-monaco.mjs
+ *
+ * 为什么不用 monaco-editor/min（AMD）：AMD 版要额外加载 loader.js 并走 require 回调，
+ * 与「取回一段文本 -> blob 地址 -> <script>」的加载方式不兼容（见 src/client/files/monaco-loader.ts）。
+ * 所以这里用 rolldown 把 esm/vs/editor/editor.main.js 打成单文件 IIFE，运行时契约如下：
+ *
+ *   window.__dshwsMonacoWorkerUrl  由加载器在载入主脚本前设好（blob 地址）
+ *   window.__dshwsMonacoCss        本文件执行时写入：Monaco 全部样式文本（ensureMonacoCss 据此补样式）
+ *   window.__dshwsMonaco           { api, version }
+ *   window 上的 'dshws-monaco-ready' 事件   加载器据此判定初始化完成
+ *
+ * CSS 不交给打包器输出：Monaco 的 100 个 .css 里含 @font-face 引用 codicon.ttf，
+ * 这里统一读成文本、把本地字体内联成 data URI，最后拼进 __dshwsMonacoCss。
+ */
+import { readFile, mkdir, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { rolldown } from 'rolldown'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const monacoDir = path.join(root, 'node_modules', 'monaco-editor')
+const outDir = path.join(root, 'lib', 'assets')
+
+/** 资源文件后缀 -> MIME，用于把 CSS 里的 url() 内联成 data URI。 */
+const MIME = {
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg'
+}
+
+/** 把 CSS 里指向本地文件的 url(...) 换成 data URI；外链、data:、片段引用原样保留。 */
+async function inlineUrls(css, baseDir) {
+  const jobs = []
+  const pattern = /url\(\s*(['"]?)([^'")]+)\1\s*\)/g
+  const replaced = css.replace(pattern, (whole, quote, target) => {
+    if (/^(data:|https?:|blob:|\/\/|#)/i.test(target)) return whole
+    const file = path.resolve(baseDir, target.split(/[?#]/)[0])
+    const ext = path.extname(file).toLowerCase()
+    const mime = MIME[ext]
+    if (mime === undefined || !existsSync(file)) return whole
+    jobs.push(
+      readFile(file).then((buf) => {
+        const uri = `data:${mime};base64,${buf.toString('base64')}`
+        return { whole, text: `url("${uri}")` }
+      })
+    )
+    // 先占位，等 Promise 全部完成后统一替换（replace 回调必须是同步的）。
+    return `\u0000${jobs.length - 1}\u0000`
+  })
+  const done = await Promise.all(jobs)
+  let out = replaced
+  done.forEach((item, index) => {
+    out = out.replace(`\u0000${index}\u0000`, item.text)
+  })
+  return out
+}
+
+/**
+ * 收集 .css 导入：Monaco 的模块会 `import './x.css'`，打包器不认识这种导入，
+ * 这里把它们替换成空模块，同时把真实文本按导入顺序累积起来。
+ */
+function cssCollector(bucket) {
+  /** 虚拟模块 id -> 真实 .css 路径。id 刻意不以 .css 结尾，否则打包器会按 CSS 处理并直接报错。 */
+  const files = new Map()
+  return {
+    name: 'dshws-css-collector',
+    async resolveId(source, importer) {
+      if (!source.endsWith('.css')) return null
+      if (source.startsWith('\0')) return null
+      const file = importer === undefined ? path.resolve(source) : path.resolve(path.dirname(importer), source)
+      const id = `\0dshws-css/${files.size}`
+      files.set(id, file)
+      return id
+    },
+    async load(id) {
+      const file = files.get(id)
+      if (file === undefined) return null
+      let css = ''
+      try {
+        css = await readFile(file, 'utf8')
+      } catch {
+        return 'export default undefined'
+      }
+      bucket.push(await inlineUrls(css, path.dirname(file)))
+      return 'export default undefined'
+    }
+  }
+}
+
+async function bundleOne({ entry, globalName, css }) {
+  const bundle = await rolldown({
+    input: entry,
+    platform: 'browser',
+    plugins: [cssCollector(css)],
+    // Monaco 源码里有个别 process.env 判断，浏览器环境统一给空对象，避免 ReferenceError。
+    transform: { define: { 'process.env.NODE_ENV': '"production"', 'import.meta': '{}' } },
+    onwarn(warning, warn) {
+      // 循环依赖在 Monaco 里大量存在且无害，不必刷屏。
+      if (warning.code === 'CIRCULAR_DEPENDENCY') return
+      warn(warning)
+    }
+  })
+  try {
+    const { output } = await bundle.generate({
+      format: 'iife',
+      name: globalName,
+      codeSplitting: false,
+      minify: true,
+      sourcemap: false
+    })
+    const chunk = output.find((item) => item.type === 'chunk')
+    if (chunk === undefined) throw new Error(`打包 ${entry} 没有产生代码分片`)
+    return chunk.code
+  } finally {
+    await bundle.close()
+  }
+}
+
+async function main() {
+  if (!existsSync(monacoDir)) throw new Error(`找不到 monaco-editor：${monacoDir}`)
+  const version = JSON.parse(await readFile(path.join(monacoDir, 'package.json'), 'utf8')).version
+
+  const mainCss = []
+  const mainCode = await bundleOne({
+    entry: path.join(monacoDir, 'esm', 'vs', 'editor', 'editor.main.js'),
+    globalName: '__dshwsMonacoBundle',
+    css: mainCss
+  })
+
+  const workerCss = []
+  const workerCode = await bundleOne({
+    entry: path.join(monacoDir, 'esm', 'vs', 'editor', 'editor.worker.js'),
+    globalName: '__dshwsMonacoWorker',
+    css: workerCss
+  })
+
+  const css = mainCss.join('\n')
+  const prelude =
+    '/* dsh-workspace: monaco bootstrap (generated by scripts/build-monaco.mjs) */\n' +
+    'globalThis.MonacoEnvironment=Object.assign({},globalThis.MonacoEnvironment,{' +
+    'getWorkerUrl:function(){return globalThis.__dshwsMonacoWorkerUrl}});\n'
+  const epilogue =
+    '\n;globalThis.__dshwsMonacoCss=' +
+    JSON.stringify(css) +
+    ';\nglobalThis.__dshwsMonaco={api:__dshwsMonacoBundle,version:' +
+    JSON.stringify(version) +
+    '};\nglobalThis.dispatchEvent(new Event("dshws-monaco-ready"));\n'
+
+  await mkdir(outDir, { recursive: true })
+  await writeFile(path.join(outDir, 'monaco.js'), prelude + mainCode + epilogue, 'utf8')
+  await writeFile(path.join(outDir, 'editor.worker.js'), workerCode, 'utf8')
+
+  const kb = (n) => `${(n / 1024).toFixed(0)} KB`
+  console.log(`[build-monaco] monaco-editor ${version}`)
+  console.log(`[build-monaco] monaco.js       ${kb(Buffer.byteLength(mainCode, 'utf8'))} (+css ${kb(Buffer.byteLength(css, 'utf8'))})`)
+  console.log(`[build-monaco] editor.worker.js ${kb(Buffer.byteLength(workerCode, 'utf8'))}`)
+}
+
+await main()

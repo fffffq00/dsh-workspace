@@ -218,12 +218,22 @@ export function createOffloadHandler(deps: OffloadRouteDeps): (req: IncomingMess
       const timer = setTimeout(() => controller.abort(), callTimeoutMs)
       try {
         const value = await definition.execute(parsed.args, remoteExec(parsed.cwd, controller.signal))
+        // 只回 value：本地注册时用远端声明的 output.schema 校验它，渲染由本地统一做。
         return json(res, 200, { value })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         deps.log?.(`远端工具 ${name} 执行失败`, message)
-        const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
-        return json(res, 200, { error: { message, ...(typeof code === 'string' ? { code } : {}) } })
+        const detail = typeof error === 'object' && error !== null ? (error as { code?: unknown; name?: unknown; stack?: unknown }) : undefined
+        const code = detail?.code
+        return json(res, 200, {
+          error: {
+            message,
+            ...(typeof code === 'string' ? { code } : {}),
+            // 错误身份原样透传：本地按 name 还原成同名错误，栈也保留远端位置。
+            ...(typeof detail?.name === 'string' && detail.name !== '' ? { name: detail.name } : {}),
+            ...(typeof detail?.stack === 'string' && detail.stack !== '' ? { stack: detail.stack } : {})
+          }
+        })
       } finally {
         clearTimeout(timer)
       }
