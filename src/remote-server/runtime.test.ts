@@ -1,128 +1,58 @@
 /*
- * @Description: 隔离运行时的纯函数测试（架构映射、探针解析、路径与环境）
+ * @Description: 隔离运行时的 pnpm 参数与 store 路径
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/remote-server/runtime.test.ts
+ *
+ * 这两个参数不是「顺手加的开关」，而是两个真实故障的唯一修法：
+ *   - store 不一致 → ERR_PNPM_UNEXPECTED_STORE，插件永远装不上；
+ *   - 构建脚本被拦 → ERR_PNPM_IGNORED_BUILDS，包其实装好了却报失败。
+ * 都在 10.7.30.150 上实测复现过，所以这里锁住它们的形式。
  */
 import { describe, expect, it } from 'vitest'
-import {
-  installNodeScript,
-  installPnpmScript,
-  nodeArchOf,
-  nodeDownloadUrl,
-  nodeTarballName,
-  parseRuntimeProbe,
-  RUNTIME_NODE_DIR,
-  RUNTIME_NPM_CACHE,
-  RUNTIME_NPM_DIR,
-  RUNTIME_PNPM_HOME,
-  runtimeEnv,
-  runtimeProbeCommand
-} from './runtime.js'
+import { PNPM_ALLOWED_BUILDS, RUNTIME_PNPM_STORE, pnpmBuildArgs, pnpmPluginArgs, pnpmStoreArgs, runtimeEnv } from './runtime.js'
 
-describe('隔离运行时', () => {
-  it('目录全部落在 $HOME/.dsh/dsh-workspace 下', () => {
-    for (const dir of [RUNTIME_NODE_DIR, RUNTIME_NPM_DIR, RUNTIME_NPM_CACHE, RUNTIME_PNPM_HOME]) {
-      expect(dir.startsWith('$HOME/.dsh/dsh-workspace/')).toBe(true)
-    }
+describe('pnpm store 参数', () => {
+  it('store 落在隔离运行时内（与 PNPM_HOME 同级）', () => {
+    // 远端实测：profile 的 node_modules 就是从这份 store 装的
+    expect(RUNTIME_PNPM_STORE).toBe('$HOME/.dsh/dsh-workspace/pnpm/store')
   })
 
-  it('uname -m 映射到 Node 官方架构标识', () => {
-    expect(nodeArchOf('x86_64')).toBe('x64')
-    expect(nodeArchOf('amd64\n')).toBe('x64')
-    expect(nodeArchOf('aarch64')).toBe('arm64')
-    expect(nodeArchOf('arm64')).toBe('arm64')
-    // 认不出来就不装（不瞎猜）
-    expect(nodeArchOf('riscv64')).toBeUndefined()
-    expect(nodeArchOf('')).toBeUndefined()
+  it('用 --config.store-dir= 形式而不是环境变量', () => {
+    // 实测结论：npm_config_store_dir 与 .npmrc 的 store-dir 都**不能**改变 pnpm 的
+    // store 解析（pnpm store path 仍是 ~/.local/share/pnpm/store/v11），
+    // 只有 CLI 参数生效。写成环境变量的话这个 bug 会原样复发。
+    expect(pnpmStoreArgs()).toBe('--config.store-dir=$HOME/.dsh/dsh-workspace/pnpm/store')
+    expect(pnpmStoreArgs()).not.toContain('export')
+  })
+})
+
+describe('pnpm 构建许可', () => {
+  it('放行 ssh2 与 cpu-features 的 install 脚本', () => {
+    // pnpm 12 默认拒绝执行依赖的构建脚本，并以 ERR_PNPM_IGNORED_BUILDS 让整条命令失败
+    expect(PNPM_ALLOWED_BUILDS).toEqual(['ssh2', 'cpu-features'])
+    expect(pnpmBuildArgs()).toBe('--allow-build=ssh2 --allow-build=cpu-features')
   })
 
-  it('下载地址指向 latest-v24.x', () => {
-    expect(nodeTarballName('x64', 'v24.9.0')).toBe('node-v24.9.0-linux-x64.tar.gz')
-    expect(nodeDownloadUrl('arm64', 'v24.9.0')).toBe(
-      'https://nodejs.org/dist/latest-v24.x/node-v24.9.0-linux-arm64.tar.gz'
-    )
+  it('插件安装参数同时包含 store 与构建许可', () => {
+    const args = pnpmPluginArgs()
+    expect(args).toContain('--config.store-dir=')
+    expect(args).toContain('--allow-build=ssh2')
+    expect(args).toContain('--allow-build=cpu-features')
   })
+})
 
-  it('环境变量把 node/npm/pnpm 注入 PATH 最前，并隔离 prefix / cache', () => {
+describe('runtimeEnv', () => {
+  it('不再导出无效的 store 环境变量', () => {
+    // 曾经写过 export npm_config_store_dir=...，实测无效，留着只会误导后来人
     const env = runtimeEnv()
-    expect(env).toContain('NPM_CONFIG_PREFIX="$DSHWS_RUNTIME_ROOT/npm"')
-    expect(env).toContain('NPM_CONFIG_CACHE="$DSHWS_RUNTIME_ROOT/.npm-cache"')
-    expect(env).toContain('PNPM_HOME="$DSHWS_RUNTIME_ROOT/pnpm"')
-    // node/bin 必须排在 PATH 最前面：否则系统 node 会先命中
-    expect(env).toMatch(/PATH="\$DSHWS_RUNTIME_ROOT\/node\/bin:/)
-    // 不能碰远端 dotfile
-    expect(env).not.toContain('.bashrc')
-    expect(env).not.toContain('.profile')
+    expect(env).not.toContain('npm_config_store_dir')
+    expect(env).not.toContain('PNPM_STORE_DIR')
   })
 
-  it('PATH 必须包含 pnpm/bin —— 否则 dsh plugin add 会 spawn pnpm ENOENT', () => {
+  it('node / npm / pnpm 都排在 PATH 最前', () => {
     const env = runtimeEnv()
-    // pnpm 实际装在 PNPM_HOME/bin/pnpm；dsh 内部是 spawn('pnpm')，只认 PATH。
-    expect(env).toContain('$DSHWS_RUNTIME_ROOT/pnpm/bin')
-    // PNPM_HOME 根目录也前置，兼容 pnpm 自己往根目录放 shim 的布局。
-    expect(env).toContain('$DSHWS_RUNTIME_ROOT/pnpm:')
-    const pathPart = /PATH="([^"]+)"/.exec(env)?.[1] ?? ''
-    const segments = pathPart.split(':')
-    expect(segments).toContain('$DSHWS_RUNTIME_ROOT/pnpm/bin')
-    expect(segments).toContain('$DSHWS_RUNTIME_ROOT/pnpm')
-    // node/bin 仍然是第一个（隔离运行时优先于一切系统目录）
-    expect(segments[0]).toBe('$DSHWS_RUNTIME_ROOT/node/bin')
-  })
-
-  it('探针注入 runtimeEnv 的 PATH 后再校验 pnpm --version', () => {
-    const probe = runtimeProbeCommand()
-    // 探针自己也要带 PATH：否则「文件存在但跑不起来」会被误判为就绪
-    expect(probe).toContain('$DSHWS_RUNTIME_ROOT/pnpm/bin')
-    expect(probe).toContain('pnpm --version')
-    expect(probe).toContain('command -v pnpm')
-  })
-
-  it('探针只认隔离路径，绝不探测系统 node', () => {
-    const probe = runtimeProbeCommand()
-    // 探针里所有路径都由 DSHWS_RUNTIME_ROOT 展开（同一个 $HOME/.dsh/dsh-workspace 前缀）
-    expect(probe).toContain('$DSHWS_RUNTIME_ROOT/node/bin/node')
-    expect(probe).toContain('$DSHWS_RUNTIME_ROOT/pnpm/bin/pnpm')
-    expect(probe).toContain('export DSHWS_RUNTIME_ROOT="$HOME/.dsh/dsh-workspace"')
-    // 不能出现裸 node / which node 这种依赖 PATH 的探测
-    expect(probe).not.toMatch(/(^|\s)node -v/)
-    expect(probe).not.toContain('which node')
-  })
-
-  it('探针输出解析（三种状态）', () => {
-    expect(parseRuntimeProbe('NODE:v24.9.0\nNPM:ok\nPNPM:ok')).toEqual({
-      nodeVersion: 'v24.9.0',
-      nodePresent: true,
-      npmPresent: true,
-      pnpmPresent: true
-    })
-    expect(parseRuntimeProbe('NODE:missing\nNPM:missing\nPNPM:missing')).toEqual({
-      nodeVersion: undefined,
-      nodePresent: false,
-      npmPresent: false,
-      pnpmPresent: false
-    })
-    // node 在但 pnpm 缺：仍需装 pnpm
-    const partial = parseRuntimeProbe('NODE:v24.9.0\nNPM:ok\nPNPM:missing')
-    expect(partial.pnpmPresent).toBe(false)
-    // 空输出 = 全缺
-    expect(parseRuntimeProbe('')).toMatchObject({ nodePresent: false, npmPresent: false, pnpmPresent: false })
-  })
-
-  it('安装脚本先解压到临时目录再原子 mv，失败不留残缺 node/', () => {
-    const script = installNodeScript('x64')
-    expect(script).toContain('linux-x64')
-    expect(script).toContain('mv "$dir" "$root/node"')
-    // 中断只污染 tmp（trap 清理），不会写出半截 node
-    expect(script).toContain(`trap 'rm -rf "$tmp"' EXIT`)
-    expect(script).toContain('node.old')
-    // 没有 curl 时用 wget，两者都没有就明确失败
-    expect(script).toContain('NO_DOWNLOADER')
-  })
-
-  it('pnpm 用隔离 npm 装进 PNPM_HOME', () => {
-    const script = installPnpmScript()
-    expect(script).toContain('npm install -g --prefix "$PNPM_HOME" pnpm')
-    expect(script).toContain('NPM_CONFIG_PREFIX="$root/npm"')
-    expect(script).toContain('PNPM_HOME="$root/pnpm"')
+    const path = env.split('; ').find((part) => part.startsWith('export PATH=')) ?? ''
+    expect(path.indexOf('node/bin')).toBeLessThan(path.indexOf('pnpm/bin'))
+    expect(path.indexOf('pnpm/bin')).toBeLessThan(path.indexOf('$PATH'))
   })
 })

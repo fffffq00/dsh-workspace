@@ -174,14 +174,20 @@ export class RemoteServerHost {
    * 本插件未发布到公网 npm，所以默认走「本地 npm pack → SFTP 上传 → dsh plugin add <file>」，
    * 这条路径在内网 GPU 节点上也能用（不需要远端访问 npm registry）。
    */
-  private async installWorkspace(hostId: string, config: RemoteServerConfig, step: (text: string) => void): Promise<void> {
+  /**
+   * 在远端安装本插件。返回 true 表示本次真的装了（而非已装跳过）。
+   *
+   * 返回值被引导器用来决定是否重启远端进程 —— 新装的插件不重启不会加载，
+   * 而 `/_dshws_tools` 端点缺失会让 tool-offload 静默退回本机同名工具。
+   */
+  private async installWorkspace(hostId: string, config: RemoteServerConfig, step: (text: string) => void): Promise<boolean> {
     const shell = this.shellFor(hostId)
     // 幂等：远端 profile 里已经有本插件就跳过（npm pack + 上传要几秒，每次引导都跑太浪费）。
     // 只比对包名；版本落后时由「立即同步插件」显式重装。
     const probe = await shell.run(readFileCommand('$HOME/.dsh/profiles/web/package.json'), { timeoutMs: 15_000 })
     if (probe.code === 0 && probe.stdout.includes(SELF_PACKAGE)) {
       step('远端已安装 dsh-workspace，跳过安装')
-      return
+      return false
     }
     const source = config.workspaceSource ?? { kind: 'tarball' as const }
     const uploader = await this.sftpUploader(hostId)
@@ -195,6 +201,7 @@ export class RemoteServerHost {
       upload: uploader,
       onProgress: step
     })
+    return true
   }
 
   /** SFTP 上传器：把本地 .tgz 传到远端暂存目录并返回远端绝对路径。 */

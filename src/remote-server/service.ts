@@ -76,7 +76,8 @@ export interface RemoteServerServiceDeps {
    */
   workspaceRegistrationFor?(hostId: string): WorkspaceRegistrationTarget | undefined
   /** 在远端安装本插件（宿主实现：npm pack + SFTP 上传）。不传 = 跳过。 */
-  installWorkspace?(hostId: string, step: (text: string) => void): Promise<void>
+  /** 返回 true 表示本次真的安装了（而非已装跳过），引导器据此决定是否重启远端进程。 */
+  installWorkspace?(hostId: string, step: (text: string) => void): Promise<boolean | void>
   log?(hostId: string, message: string, detail?: string): void
   onStatus?(status: ServerStatus): void
   /** 测试注入。 */

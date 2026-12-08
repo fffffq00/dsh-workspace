@@ -15,7 +15,8 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { shQuote, ok, withPath, withProxy, type RemoteShell } from './shell.js'
-import { withRuntime } from './runtime.js'
+import { withRuntime, pnpmPluginArgs } from './runtime.js'
+import { SELF_PACKAGE } from './plugin-sync.js'
 import type { WorkspaceInstallSource } from './config.js'
 
 /** 远端暂存目录（放上传的 tarball）。 */
@@ -131,6 +132,43 @@ export interface InstallWorkspaceOptions {
   onProgress?(step: string): void
 }
 
+/**
+ * 把本插件登记进 profile 的 `dsh.profile.bundles`。
+ *
+ * 为什么必须自己做：`dsh plugin add` 只改 `dependencies`，**不会**把新包装进
+ * `dsh.profile.bundles`。而 profile 只加载 bundles 里列出的包 —— 于是插件明明装好了、
+ * 进程也重启了，`/_dshws_tools` 端点依然是 404，tool-offload 静默退回本机同名工具。
+ *
+ * DSH 自己是在 `dsh-plugin-manager` 的 `reconcile()`（`lib/index.js:442`）里做这件事的，
+ * 但那条路径只在插件管理器的安装流程里跑，`dsh plugin add` 走的是 pnpm 直通，绕过了它。
+ *
+ * 用 node 读写 JSON（不用 sed/jq）：远端不一定有 jq，而 node 是隔离运行时自带的。
+ * 幂等：已经在列表里就原样退出，不重写文件。
+ */
+export function registerBundleCommand(packageName: string): string {
+  const script = [
+    `const fs = require('node:fs')`,
+    `const file = process.env.HOME + '/.dsh/profiles/web/package.json'`,
+    `const pkg = JSON.parse(fs.readFileSync(file, 'utf8'))`,
+    `const dsh = (pkg.dsh = pkg.dsh || {})`,
+    `const profile = (dsh.profile = dsh.profile || {})`,
+    `const bundles = (profile.bundles = profile.bundles || [])`,
+    `const name = ${JSON.stringify(packageName)}`,
+    `if (bundles.includes(name)) { console.log('bundle already registered') } else {`,
+    `  bundles.push(name)`,
+    `  fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\\n')`,
+    `  console.log('bundle registered: ' + name)`,
+    `}`
+  ].join('\n')
+  const encoded = Buffer.from(script, 'utf8').toString('base64')
+  return withPath(
+    withRuntime(
+      `printf %s ${shQuote(encoded)} | base64 -d > "$DSHWS_RUNTIME_ROOT/tmp/register-bundle.cjs" && ` +
+        `node "$DSHWS_RUNTIME_ROOT/tmp/register-bundle.cjs"`
+    )
+  )
+}
+
 /** 安装结果。 */
 export interface InstallResult {
   installed: boolean
@@ -162,12 +200,27 @@ export async function installWorkspaceOnRemote(options: InstallWorkspaceOptions)
     spec = source.spec
   }
   const bin = options.dshBin === undefined ? `"$HOME/.dsh/dsh-workspace/npm/bin/dsh"` : shQuote(options.dshBin)
-  const command = withPath(withRuntime(withProxy(`${bin} plugin --profile web add ${shQuote(spec)}`, options.proxy)))
+  // pnpmPluginArgs：store 必须指向隔离运行时那一份（否则 ERR_PNPM_UNEXPECTED_STORE），
+  // 并放行 ssh2 的原生构建脚本（否则 ERR_PNPM_IGNORED_BUILDS 让整条命令失败）。
+  const command = withPath(
+    withRuntime(withProxy(`${bin} plugin --profile web add ${pnpmPluginArgs()} ${shQuote(spec)}`, options.proxy))
+  )
   step('正在远端安装 dsh-workspace…')
   const result = await options.shell.run(command, { timeoutMs: 600_000, maxBytes: 512 * 1024 })
   if (!ok(result)) {
     const tail = `${result.stdout}\n${result.stderr}`.trim().split('\n').slice(-20).join('\n')
     throw new Error(`远端安装 dsh-workspace 失败：\n${tail}`)
+  }
+  // 装上了还不算生效：profile 只加载 dsh.profile.bundles 里列出的包。
+  // 不补这一步，端点永远 404（详见 registerBundleCommand 的注释）。
+  step('正在把 dsh-workspace 登记为 profile bundle…')
+  const registered = await options.shell.run(registerBundleCommand(SELF_PACKAGE), {
+    timeoutMs: 60_000,
+    maxBytes: 64 * 1024
+  })
+  if (!ok(registered)) {
+    const tail = `${registered.stdout}\n${registered.stderr}`.trim().split('\n').slice(-10).join('\n')
+    throw new Error(`远端登记 dsh-workspace 到 profile bundles 失败：\n${tail}`)
   }
   step('远端 dsh-workspace 安装完成')
   return { installed: true, detail: spec }

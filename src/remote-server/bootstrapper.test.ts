@@ -1,4 +1,4 @@
-/*
+﻿/*
  * @Description: 远端 Server 模式纯函数测试（配置归一、主机键、Windows 路径过滤、状态文件、日志解析）
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/remote-server/bootstrapper.test.ts
@@ -523,9 +523,9 @@ describe('引导器', () => {
       .on(/pgrep -f/, { stdout: '42' })
       .on(/setsid nohup/, { stdout: '42' })
       // 只有 bad 包在 registry 上不存在
-      .on(/add 'bad-plugin@\^9\.0\.0'/, { code: 1, stderr: 'ERR_PNPM_FETCH_404  bad-plugin is not in the npm registry' })
-      .on(/add 'good-plugin@github:o\/r'/, { stdout: 'added' })
-      .on(/add 'other-plugin@\^1\.0\.0'/, { stdout: 'added' })
+      .on(/'bad-plugin@\^9\.0\.0'/,  { code: 1, stderr: 'ERR_PNPM_FETCH_404  bad-plugin is not in the npm registry' })
+      .on(/'good-plugin@github:o\/r'/,  { stdout: 'added' })
+      .on(/'other-plugin@\^1\.0\.0'/,  { stdout: 'added' })
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
       config: { ...baseConfig, autoSyncPlugins: true },

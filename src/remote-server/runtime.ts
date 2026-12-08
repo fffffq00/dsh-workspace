@@ -57,6 +57,52 @@ export function runtimeEnv(): string {
   ].join('; ')
 }
 
+/**
+ * pnpm 的 store 目录（远端，含 `$HOME`）。
+ *
+ * 必须显式指定：pnpm 默认把 store 放在 XDG 目录 `~/.local/share/pnpm/store/v11`，
+ * 而 profile 的 node_modules 是由隔离运行时那棵树装出来的
+ * （`~/.dsh/dsh-workspace/pnpm/store/v11`）。两者不一致时 `pnpm add` 直接报
+ * `ERR_PNPM_UNEXPECTED_STORE` 并拒绝执行 —— 插件永远装不上，用户只看到「同步失败」。
+ *
+ * 注意：`npm_config_store_dir` 环境变量与 `.npmrc` 的 `store-dir` 都**不能**改变
+ * pnpm 的 store 解析（实测 `pnpm store path` 仍是默认值），只有 CLI 参数
+ * `--config.store-dir=<dir>` 生效。所以这里导出的是**参数**而不是环境变量。
+ */
+export const RUNTIME_PNPM_STORE = `${RUNTIME_PNPM_HOME}/store`
+
+/**
+ * 传给 pnpm 的 store 参数（拼在 `dsh plugin add` 之后，dsh 会原样转发给 pnpm）。
+ *
+ * `v11` 由 pnpm 自己追加；这里给到 `store` 一级即可，两种写法实测等价。
+ */
+export function pnpmStoreArgs(): string {
+  return `--config.store-dir=${RUNTIME_PNPM_STORE}`
+}
+
+/**
+ * 允许执行安装脚本的依赖。
+ *
+ * pnpm 12 默认拒绝执行任何依赖的 install 脚本，并在结束时以
+ * `ERR_PNPM_IGNORED_BUILDS` 让整条命令失败 —— 于是「包其实已经装好、
+ * 却因为两个原生依赖的构建脚本被拦下而报失败」。本插件的 ssh2 依赖
+ * （cpu-features / ssh2）需要编译可选原生绑定，必须放行。
+ */
+export const PNPM_ALLOWED_BUILDS: readonly string[] = ['ssh2', 'cpu-features']
+
+/** 把允许构建的依赖拼成 pnpm 参数。 */
+export function pnpmBuildArgs(): string {
+  return PNPM_ALLOWED_BUILDS.map((name) => `--allow-build=${name}`).join(' ')
+}
+
+/**
+ * `dsh plugin add` 需要的全部 pnpm 参数（store + 构建许可）。
+ * 供 workspace-install 与插件同步共用，避免两处各写一份、慢慢漂移。
+ */
+export function pnpmPluginArgs(): string {
+  return `${pnpmStoreArgs()} ${pnpmBuildArgs()}`
+}
+
 /** 只用于「找系统工具」的 PATH（安装 Node 之前、下载解压阶段用）。 */
 export function systemPathEnv(): string {
   return 'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'

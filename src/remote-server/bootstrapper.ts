@@ -35,6 +35,7 @@ import {
   installPnpmScript,
   nodeArchOf,
   parseRuntimeProbe,
+  pnpmPluginArgs,
   runtimeProbeCommand,
   withRuntime
 } from './runtime.js'
@@ -133,7 +134,13 @@ export interface BootstrapOptions {
    * 在远端安装 dsh-workspace 本身（远端要跑本插件才能提供 offload 端点与 web UI）。
    * 由宿主提供：它持有 SFTP 通道与本地打包能力；单测不传则跳过。
    */
-  installWorkspace?: (step: (text: string, stage?: BootstrapStage) => void) => Promise<void>
+  /**
+   * 在远端安装本插件。
+   *
+   * 返回 true 表示**本次**确实完成了安装（而非「已装过、跳过」）—— 引导器据此
+   * 决定是否重启远端进程：新装的插件不重启就不会被加载。
+   */
+  installWorkspace?: (step: (text: string, stage?: BootstrapStage) => void) => Promise<boolean | void>
   /** 生成 offload token（默认随机）。 */
   randomToken?: () => string
   /**
@@ -222,6 +229,15 @@ export interface WorkspaceRegisterReport {
 }
 
 const DEFAULT_LAUNCH_TIMEOUT_MS = 30_000
+/**
+ * 单个插件的安装超时。
+ *
+ * 原先进程统一用 INSTALL_TIMEOUT_MS（10 分钟）—— 那是给「装 Node / 装 dsh」这种
+ * 大包留的预算。插件同步是逐个安装的，一个 git 源插件在没有外网的机器上会一直挂到
+ * 超时，前端「立即同步插件」按钮就跟着卡十分钟。120 秒足够装一个正常插件，
+ * 超时后按失败处理并把输出报给用户，按钮立刻恢复。
+ */
+const PLUGIN_INSTALL_TIMEOUT_MS = 120_000
 const DEFAULT_POLL_INTERVAL_MS = 250
 /** 端口分配范围：避开系统端口与常见服务端口。 */
 const PORT_MIN = 18_000
@@ -292,10 +308,18 @@ export class RemoteServerBootstrapper {
     if (this.options.installWorkspace !== undefined) {
       this.stage = 'install-workspace'
       step('检查远端是否已安装 dsh-workspace…', 'install-workspace')
+      let installedNow = false
       try {
-        await this.options.installWorkspace((text) => step(text, 'install-workspace'))
+        installedNow = (await this.options.installWorkspace((text) => step(text, 'install-workspace'))) === true
       } catch (error) {
         step(`远端安装 dsh-workspace 失败（tool-offload 端点将不可用）：${error instanceof Error ? error.message : String(error)}`, 'install-workspace')
+      }
+      // 刚装上的插件只有在远端进程重启后才会加载：reuseOrLaunch 会复用一个「健康」的
+      // 旧进程，而那个进程里根本没有 dsh-workspace，`/_dshws_tools` 端点因此一直是 404，
+      // tool-offload 静默退回本机同名工具。装完必须主动停掉，让后面重新拉起。
+      if (installedNow && (await this.hasLiveServer())) {
+        step('重启远端 dsh 以加载 dsh-workspace…', 'launch')
+        await this.stop()
       }
     }
     let plugins: PluginSyncReport | undefined
@@ -678,8 +702,8 @@ export class RemoteServerBootstrapper {
     for (const [index, entry] of installable.entries()) {
       step(`(${index + 1}/${installable.length}) 正在安装 ${entry.target}`, 'sync-plugins')
       const result = await this.options.shell.run(
-        withPath(withRuntime(withProxy(`${this.dshBin()} plugin --profile web add ${shQuote(entry.target)}`, this.options.config.proxy))),
-        { timeoutMs: INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
+        withPath(withRuntime(withProxy(`${this.dshBin()} plugin --profile web add ${pnpmPluginArgs()} ${shQuote(entry.target)}`, this.options.config.proxy))),
+        { timeoutMs: PLUGIN_INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
       )
       if (ok(result)) {
         report.installed.push(entry.name)

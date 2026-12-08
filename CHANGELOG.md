@@ -43,6 +43,12 @@
   - `index.ts`：快路径改为仅在 `offloadToken` 非空时启用，否则退回异步 `ensure` 重新取令牌；两条路径都把 `agent` 作为 `scope` 传入并上报 `skipped`；`mountOffloadTools` 增加 `agent` 参数。
   - 作用域机制已用真实 cordis + dsh-tools + dsh-scope 探针验证：`createScope(ctx, agent)` 让 agent 的 `ctx` 带 scope tag，其 `tools.register` 落在 own 层，`view(scope)` 中 own 最后写入覆盖 inherited —— 该会话解析到远端工具，global 层与本机工具完全不受影响，`dispose` 后完整恢复。
 - 测试：`proxy-and-offload.test.ts` 新增 15 条（3 条用真实 cordis/dsh-tools/dsh-scope 复现「global 已注册 code_index → agent 作用域遮蔽 → 本机会话仍用本机工具 → dispose 恢复」全链路；3 条 `scope` 回查；9 条 `skipped` 与令牌守卫），共 34 条。
+- 修复：**远端装不上 dsh-workspace，导致 `/_dshws_tools` 端点始终 404**。这是上一轮「工具被本机遮蔽」在实机上的真正源头 —— 遮蔽逻辑本身没问题，是远端根本没有这个插件在跑。实机（`10.7.30.150:32093`）逐层定位出三个串联故障：
+  - **`ERR_PNPM_UNEXPECTED_STORE`**：profile 的 `node_modules` 由隔离运行时的 store（`~/.dsh/dsh-workspace/pnpm/store/v11`）安装，而 `pnpm add` 默认去找 XDG 的 `~/.local/share/pnpm/store/v11`，两者不一致时 pnpm 直接拒绝执行。实测 `npm_config_store_dir` 环境变量与 `.npmrc` 的 `store-dir` **都无效**，只有 CLI 参数 `--config.store-dir=` 生效，故新增 `pnpmStoreArgs()` 走参数而非环境变量。
+  - **`ERR_PNPM_IGNORED_BUILDS`**：pnpm 12 默认拒绝执行依赖的 install 脚本，并以该错误让整条命令失败 —— 包其实已经装好，却报失败。`ssh2` 的 `cpu-features` 原生绑定需要编译，故新增 `PNPM_ALLOWED_BUILDS = ['ssh2', 'cpu-features']` 与 `pnpmBuildArgs()`，两处安装命令统一走 `pnpmPluginArgs()`。
+  - **装好但没加载**：`dsh plugin add` 只写 `dependencies`，**不会**把新包加进 `dsh.profile.bundles`，而 profile 只加载 bundles 里列出的包 —— 于是插件装好、进程重启，端点依然 404。DSH 自己在 `dsh-plugin-manager` 的 `reconcile()` 里做这件事，但 `dsh plugin add` 走 pnpm 直通绕过了它。新增 `registerBundleCommand()`：用 node 读改写 profile 的 `package.json`（幂等，已在列表则不动），安装成功后自动执行。
+  - 另外两处配套修复：`installWorkspace` 改为返回 `boolean`（是否本次真装了），引导器据此在「新装 + 已有存活进程」时主动 `stop()`，否则复用的旧进程里没有插件；插件逐个安装的超时从 `INSTALL_TIMEOUT_MS`（10 分钟）改为 `PLUGIN_INSTALL_TIMEOUT_MS`（120 秒），「立即同步插件」按钮不再卡十分钟。
+  - 测试：新增 `src/remote-server/runtime.test.ts`（8 条）与 `src/remote-server/workspace-install.test.ts`（7 条，含包名注入转义、幂等、不硬编码 `/root`、不依赖 jq）。
 ## 0.14.0（2026-11-23）
 
 - 新增：独立的手机 H5 页面 `/dsh-workspace/m/`（只能经「远程访问」反向代理打开，受登录 cookie 保护，本机直连返回 404）。不加载宿主 Web 外壳，自带 React 独立打包、按面板分片懒加载并预压缩 gzip，首屏入口 gzip 约 56KB（原外壳主包约 970KB 且未压缩）。手机访问首页时代理 302 跳到 H5；页面菜单「切换桌面版」写入 `dshws_desktop` cookie，30 天内不再跳转。
