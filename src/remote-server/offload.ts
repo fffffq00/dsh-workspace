@@ -187,6 +187,12 @@ export interface OffloadRegistrationOptions {
    * 未给出时退回异步 `list()`（首轮可能拿不到，见 `ready`）。
    */
   schemas?: readonly RemoteToolSchema[]
+  /**
+   * 注册时所在的作用域（通常是 agent 对象）。
+   * 给出且 `registry.get` 可用时，注册后会回查该作用域实际解析到的定义，
+   * 确认确实是远端版本 —— 否则说明被同名工具遮蔽，必须报出来而不是假装成功。
+   */
+  scope?: unknown
   log?(message: string, detail?: string): void
 }
 
@@ -196,6 +202,8 @@ export interface OffloadRegistration {
   names: string[]
   /** 解析出最终接管的工具名；失败时为已接管的部分。 */
   ready: Promise<string[]>
+  /** 注册失败（被跳过）的工具及原因。调用方必须把它报给用户，不能静默。 */
+  skipped: Array<{ name: string; reason: string }>
   /** 卸载全部注册（幂等）。 */
   dispose(): void
 }
@@ -249,6 +257,7 @@ export function registerOffloadTools(options: OffloadRegistrationOptions): Offlo
   const { transport, registry } = options
   const disposers: Array<() => void> = []
   const names: string[] = []
+  const skipped: Array<{ name: string; reason: string }> = []
   let disposed = false
 
   /** 把选中的 schema 注册成本地同名工具，返回实际注册成功的名字。 */
@@ -260,30 +269,42 @@ export function registerOffloadTools(options: OffloadRegistrationOptions): Offlo
     if (disposed) return []
     const mounted: string[] = []
     for (const schema of selected) {
+      const definition = {
+        name: schema.name,
+        description: schema.description,
+        parameters: schema.parameters,
+        output: {
+          schema: { type: 'object' },
+          render: (_args: unknown, value: unknown) => renderValue(value)
+        },
+        execute: async (args: unknown, exec: { signal: AbortSignal }) => {
+          if (exec.signal.aborted) throw new Error('已取消')
+          const cwd = typeof options.cwd === 'function' ? options.cwd() : options.cwd
+          return await transport.call(schema.name, args, cwd)
+        }
+      }
       try {
-        disposers.push(
-          registry.register({
-            name: schema.name,
-            description: schema.description,
-            parameters: schema.parameters,
-            output: {
-              schema: { type: 'object' },
-              render: (_args: unknown, value: unknown) => renderValue(value)
-            },
-            execute: async (args: unknown, exec: { signal: AbortSignal }) => {
-              if (exec.signal.aborted) throw new Error('已取消')
-              const cwd = typeof options.cwd === 'function' ? options.cwd() : options.cwd
-              return await transport.call(schema.name, args, cwd)
-            }
-          })
-        )
+        disposers.push(registry.register(definition))
         mounted.push(schema.name)
         names.push(schema.name)
       } catch (error) {
-        options.log?.(`注册远端工具 ${schema.name} 失败（已跳过）`, error instanceof Error ? error.message : String(error))
+        const reason = error instanceof Error ? error.message : String(error)
+        skipped.push({ name: schema.name, reason })
+        // 注册失败不再静默：同名冲突会让**本机**工具继续生效，用户会以为在扫远端。
+        // 这里必须打出可诊断的日志，且调用方会拿到 skipped 列表。
+        options.log?.(`注册远端工具 ${schema.name} 失败，本会话仍用本地同名工具：${reason}`)
+        continue
+      }
+      // 回查：注册成功不等于生效。若该作用域解析到的仍不是我们这份定义，
+      // 说明被同名工具遮蔽了（或注册落到了看不见的层）—— 这种情况必须暴露，
+      // 否则用户会看到「工具调通了，但扫的是本机」。
+      const resolved = options.scope === undefined ? undefined : registry.get?.(schema.name, options.scope)
+      if (resolved !== undefined && resolved !== definition) {
+        skipped.push({ name: schema.name, reason: '注册成功但被同名工具遮蔽，该会话解析到的不是远端版本' })
+        options.log?.(`远端工具 ${schema.name} 注册后仍被同名工具遮蔽，本会话实际执行的是本地版本`)
       }
     }
-    options.log?.(`已接管 ${mounted.length} 个远端工具：${mounted.join(', ')}`)
+    if (mounted.length > 0) options.log?.(`已接管 ${mounted.length} 个远端工具：${mounted.join(', ')}`)
     return mounted
   }
 
@@ -293,6 +314,7 @@ export function registerOffloadTools(options: OffloadRegistrationOptions): Offlo
     return {
       names: mounted,
       ready: Promise.resolve(mounted),
+      skipped,
       dispose() {
         disposed = true
         for (const dispose of disposers.reverse()) {
@@ -320,6 +342,7 @@ export function registerOffloadTools(options: OffloadRegistrationOptions): Offlo
   return {
     names,
     ready,
+    skipped,
     dispose() {
       disposed = true
       for (const dispose of disposers.reverse()) {

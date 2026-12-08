@@ -1,4 +1,4 @@
-/*
+﻿/*
  * @Description: 代理与工具卸载测试（头/token 重写、HTTP/WS 转发、Schema 发现与调用转发）
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/remote-server/proxy-and-offload.test.ts
@@ -634,5 +634,221 @@ describe('工具桥接的注册与清理', () => {
     expect(await registration.ready).toEqual([])
     expect(registered).toEqual([])
     expect(logs.some((line) => line.includes('拉取远端工具清单失败'))).toBe(true)
+  })
+})
+describe('同名工具的作用域遮蔽（tool-offload 的核心保证）', () => {
+  /**
+   * 用真实的 cordis + dsh-tools + dsh-scope 复现实机结构：
+   *   - web profile 根级插件在 global 层注册 code_index（本机插件）；
+   *   - agent 用 createScope 拿到带 scope tag 的 ctx，其 tools.register 落在 own 层；
+   *   - own 层覆盖 inherited 同名 → 该会话解析到远端工具，其他会话仍是本机工具。
+   *
+   * 这条用例的存在意义：它是「offload 到底能不能盖住本机同名插件」的唯一可信证据。
+   * 假 registry 测不出层次语义，必须用真实现。
+   */
+  function toolDefinition(name: string, marker: string): any {
+    return {
+      name,
+      description: `${marker} 工具`,
+      parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'object' }, render: () => 'ok' },
+      execute: async () => ({ marker })
+    }
+  }
+
+  async function withRealRegistry(
+    run: (ctx: { tools: any; agent: any }) => Promise<void>
+  ): Promise<void> {
+    const { Context } = await import('@deepseek-ai/cordis')
+    const { default: ToolRuntime } = await import('@deepseek-ai/dsh-tools')
+    const { createScope } = await import('@deepseek-ai/dsh-scope')
+    const app = new Context()
+    app.plugin(function stubSystemPrompt(ctx: any) {
+      ctx.provide('systemPrompt', { tools() { return () => undefined } })
+    })
+    await app.plugin(ToolRuntime)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const agent = { id: 'a1', session: { id: 's1', header: { cwd: '/root/test' } } }
+    const scope = createScope(app, agent)
+    let scopedTools: any
+    await scope.ctx.inject(['tools'], (scoped: any) => {
+      scopedTools = scoped.tools
+    })
+    // 模拟 web profile 根级插件：全局注册本机 code_index
+    const globalOff = app.tools.register(toolDefinition('code_index', 'local'))
+    try {
+      await run({ tools: scopedTools, agent })
+    } finally {
+      globalOff()
+      await scope.dispose()
+    }
+  }
+
+  it('global 已注册 code_index 时，agent 作用域仍能注册同名远端工具并遮蔽它', async () => {
+    await withRealRegistry(async ({ tools, agent }) => {
+      const localBefore = await tools
+        .resolveExecution('code_index', agent, false)
+        .execute({}, { signal: new AbortController().signal })
+      expect(localBefore.marker).toBe('local')
+
+      // offload 在 agent 作用域注册同名远端工具 —— 必须成功，不能被重名挡下
+      const off = tools.register(toolDefinition('code_index', 'remote'))
+
+      const during = await tools
+        .resolveExecution('code_index', agent, false)
+        .execute({}, { signal: new AbortController().signal })
+      expect(during.marker).toBe('remote')
+
+      // 全局视图完全没被污染：其他本地工作区仍用本机工具
+      const globalRun = await tools.view(undefined).visible.get('code_index').execute({}, {})
+      expect(globalRun.marker).toBe('local')
+
+      // dispose 后该会话完整恢复本机工具
+      off()
+      const after = await tools
+        .resolveExecution('code_index', agent, false)
+        .execute({}, { signal: new AbortController().signal })
+      expect(after.marker).toBe('local')
+    })
+  })
+
+  it('registerOffloadTools 在真实作用域里把调用转发到 transport.call，而不是本机工具', async () => {
+    await withRealRegistry(async ({ tools, agent }) => {
+      const remote: RemoteToolSchema = { name: 'code_index', description: '远端索引', parameters: { type: 'object' } }
+      const calls: Array<{ name: string; args: unknown; cwd?: string }> = []
+      const registration = registerOffloadTools({
+        registry: tools as never,
+        schemas: [remote],
+        cwd: () => '/root/test',
+        transport: {
+          async list() {
+            return [remote]
+          },
+          async call(name, args, cwd) {
+            calls.push({ name, args, cwd })
+            return { fromRemote: true }
+          }
+        }
+      })
+      expect(registration.names).toEqual(['code_index'])
+
+      // 该会话执行 code_index：必须打到 transport.call，并带上远端目录
+      const definition = tools.resolveExecution('code_index', agent, false)
+      const value = await definition.execute({ query: 'x' }, { signal: new AbortController().signal })
+      expect(value).toEqual({ fromRemote: true })
+      expect(calls).toEqual([{ name: 'code_index', args: { query: 'x' }, cwd: '/root/test' }])
+
+      // 本机会话不受影响
+      const localRun = await tools.view(undefined).visible.get('code_index').execute({}, {})
+      expect(localRun.marker).toBe('local')
+
+      registration.dispose()
+      const restored = await tools
+        .resolveExecution('code_index', agent, false)
+        .execute({}, { signal: new AbortController().signal })
+      expect(restored.marker).toBe('local')
+    })
+  })
+
+  it('注册失败时不再静默：skipped 列出工具名与原因，并打日志', () => {
+    const logs: string[] = []
+    const registration = registerOffloadTools({
+      registry: {
+        register() {
+          throw new Error('tool "code_index" is already registered in this scope')
+        }
+      },
+      schemas: [{ name: 'code_index', description: '远端索引', parameters: { type: 'object' } }],
+      transport: {
+        async list() {
+          return []
+        },
+        async call() {
+          return null
+        }
+      },
+      log: (message) => logs.push(message)
+    })
+    expect(registration.names).toEqual([])
+    expect(registration.skipped).toEqual([
+      { name: 'code_index', reason: 'tool "code_index" is already registered in this scope' }
+    ])
+    expect(logs.some((line) => line.includes('code_index') && line.includes('仍用本地同名工具'))).toBe(true)
+  })
+})
+
+describe('注册后回查（确认远端版本真的生效）', () => {
+  const schema: RemoteToolSchema = { name: 'code_index', description: '远端索引', parameters: { type: 'object' } }
+  const transport = {
+    async list() {
+      return [schema]
+    },
+    async call() {
+      return null
+    }
+  }
+
+  it('回查到远端定义时不报告遮蔽', () => {
+    const logs: string[] = []
+    let registered: unknown
+    const registration = registerOffloadTools({
+      registry: {
+        register(definition) {
+          registered = definition
+          return () => undefined
+        },
+        get() {
+          return registered
+        }
+      },
+      schemas: [schema],
+      scope: { id: 'agent-1' },
+      transport,
+      log: (message) => logs.push(message)
+    })
+    expect(registration.skipped).toEqual([])
+    expect(logs.some((line) => line.includes('遮蔽'))).toBe(false)
+  })
+
+  it('回查到别的定义（被遮蔽）时列入 skipped 并告警', () => {
+    const logs: string[] = []
+    const localDefinition = { name: 'code_index', description: '本机索引' }
+    const registration = registerOffloadTools({
+      registry: {
+        register() {
+          return () => undefined
+        },
+        get() {
+          // 该作用域解析到的仍是被遮蔽的本地版本
+          return localDefinition
+        }
+      },
+      schemas: [schema],
+      scope: { id: 'agent-1' },
+      transport,
+      log: (message) => logs.push(message)
+    })
+    expect(registration.skipped).toEqual([
+      { name: 'code_index', reason: '注册成功但被同名工具遮蔽，该会话解析到的不是远端版本' }
+    ])
+    expect(logs.some((line) => line.includes('仍被同名工具遮蔽'))).toBe(true)
+  })
+
+  it('未给 scope 时不做回查（无 agent 上下文的调用方不受影响）', () => {
+    const logs: string[] = []
+    const registration = registerOffloadTools({
+      registry: {
+        register() {
+          return () => undefined
+        },
+        get() {
+          return { name: 'code_index', description: '别的定义' }
+        }
+      },
+      schemas: [schema],
+      transport,
+      log: (message) => logs.push(message)
+    })
+    expect(registration.skipped).toEqual([])
   })
 })

@@ -1,4 +1,4 @@
-/*
+﻿/*
  * @Description: dsh-workspace 宿主入口
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/index.ts
@@ -303,7 +303,7 @@ export function apply(ctx: Context, config: PluginConfig): void {
         localShellAgents,
         // tool-offload：远端实例注册的 code_context / codegraph 等工具接管到本地会话。
         // 非 tool-offload 绑定直接返回 undefined（零影响）；失败只降级成日志。
-        offloadTools: (binding, _agent, registry) => mountOffloadTools(runtime, remoteServer, binding, registry, offloadSchemas)
+        offloadTools: (binding, agent, registry) => mountOffloadTools(runtime, remoteServer, binding, agent, registry, offloadSchemas)
       }),
     'dsh-workspace: agent tools'
   )
@@ -382,6 +382,7 @@ function mountOffloadTools(
   runtime: WorkspaceRuntime,
   remoteServer: RemoteServerHost | undefined,
   binding: RemoteBinding,
+  agent: unknown,
   registry: { register(definition: unknown): () => void; get?(name: string, scope?: unknown): unknown },
   schemaCache: Map<string, RemoteToolSchema[]>
 ): { names: string[]; dispose(): void } | undefined {
@@ -407,19 +408,30 @@ function mountOffloadTools(
   let disposed = false
   let inner: (() => void) | undefined
   const cached = schemaCache.get(hostKey)
-  if (cached !== undefined && cached.length > 0) {
+  const peeked = remoteServer.peek(hostKey)
+  // 快路径只在令牌确实存在时可用：空令牌会让远端返回 401，工具看着注册了却调不通，
+  // 而用户看到的是「本机工具在跑」。宁可走异步路径重新 ensure 拿到真令牌。
+  if (cached !== undefined && cached.length > 0 && peeked.offloadToken !== undefined && peeked.offloadToken !== '') {
     // 快路径：清单已知，同步注册 —— 首轮对话立即能调用远端工具。
     try {
       const registration = registerOffloadTools({
-        transport: createHttpTransport({ localPort: remoteServer.peek(hostKey).localPort ?? 0, token: remoteServer.peek(hostKey).offloadToken ?? '' }),
+        transport: createHttpTransport({ localPort: peeked.localPort ?? 0, token: peeked.offloadToken }),
         registry: registry as never,
         schemas: cached,
         cwd: remoteDir,
+        scope: agent,
         log: (message, detail) => {
           if (detail === undefined) runtime.log.info(binding.hostId, 'remote-server', message)
           else runtime.log.warn(binding.hostId, 'remote-server', message, detail)
         }
       })
+      if (registration.skipped.length > 0) {
+        runtime.log.warn(
+          binding.hostId,
+          'remote-server',
+          `以下远端工具未能接管，本会话仍在用本机同名工具：${registration.skipped.map((s) => `${s.name}（${s.reason}）`).join('；')}`
+        )
+      }
       inner = registration.dispose
       return {
         names: registration.names,
@@ -446,6 +458,7 @@ function mountOffloadTools(
       transport,
       registry: registry as never,
       cwd: remoteDir,
+      scope: agent,
       log: (message, detail) => {
         if (detail === undefined) runtime.log.info(binding.hostId, 'remote-server', message)
         else runtime.log.warn(binding.hostId, 'remote-server', message, detail)
@@ -454,6 +467,13 @@ function mountOffloadTools(
     inner = registration.dispose
     // 拉到的清单留给同主机后续会话复用（引导已完成，下一次进入就能同步注册）。
     const names = await registration.ready
+    if (registration.skipped.length > 0) {
+      runtime.log.warn(
+        binding.hostId,
+        'remote-server',
+        `以下远端工具未能接管，本会话仍在用本机同名工具：${registration.skipped.map((s) => `${s.name}（${s.reason}）`).join('；')}`
+      )
+    }
     if (names.length > 0 && !disposed) {
       try {
         schemaCache.set(hostKey, await transport.list())
