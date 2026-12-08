@@ -11,11 +11,10 @@
  */
 import type { WorkspaceRuntime } from '../runtime.js'
 import { createSshShell, ok, readFileCommand, type RemoteShell } from './shell.js'
-import { SELF_PACKAGE } from './plugin-sync.js'
 import { dialerFromConnection, type TunnelDialer } from './tunnel-manager.js'
 import { RemoteServerService, type ServerStatus } from './service.js'
 import { hostKeyOf, type RemoteServerConfig } from './config.js'
-import { createPluginSyncSource } from './plugin-sync.js'
+import { collectPluginPackages, createPluginSyncSource, readWebProfile, SELF_PACKAGE } from './plugin-sync.js'
 import { portProbeCommand } from './shell.js'
 import { installWorkspaceOnRemote, type Uploader } from './workspace-install.js'
 import { mkdtempSync } from 'node:fs'
@@ -45,6 +44,8 @@ export interface RemoteServerHostOptions {
 export class RemoteServerHost {
   private readonly service: RemoteServerService
   private readonly bindingsOfKey = new Map<string, RemoteBinding[]>()
+  /** 可同步插件清单的进程内缓存（读一次本地 profile，属性面板会频繁取）。 */
+  private pluginCache: string[] | undefined
 
   constructor(
     private readonly rt: WorkspaceRuntime,
@@ -295,28 +296,45 @@ export class RemoteServerHost {
   /** 工作区视图里的 Server 摘要。 */
   viewOf(binding: RemoteBinding): RemoteWorkspaceServerView | undefined {
     if (binding.server === undefined) return undefined
+    const base = {
+      enabled: binding.server.enabled,
+      submode: binding.server.submode,
+      autoSyncPlugins: binding.server.autoSyncPlugins === true,
+      ...(binding.server.proxy === undefined ? {} : { proxy: binding.server.proxy })
+    }
     let hostKey: string
     try {
       hostKey = this.hostKey(binding.hostId)
     } catch {
-      return {
-        enabled: binding.server.enabled,
-        submode: binding.server.submode,
-        autoSyncPlugins: binding.server.autoSyncPlugins === true,
-        phase: 'idle'
-      }
+      return { ...base, phase: 'idle' }
     }
     const status = this.service.status(hostKey)
     return {
-      enabled: binding.server.enabled,
-      submode: binding.server.submode,
+      ...base,
       ...(binding.server.remotePort === undefined ? {} : { remotePort: binding.server.remotePort }),
       ...(binding.server.localPort === undefined ? {} : { localPort: binding.server.localPort }),
-      autoSyncPlugins: binding.server.autoSyncPlugins === true,
       phase: status?.phase ?? 'idle',
       ...(status?.url === undefined ? {} : { url: status.url }),
-      ...(status?.lastError === undefined ? {} : { lastError: status.lastError })
+      ...(status?.lastError === undefined ? {} : { lastError: status.lastError }),
+      ...(status?.progress === undefined ? {} : { progress: status.progress }),
+      ...(status?.stage === undefined ? {} : { stage: status.stage }),
+      ...(status?.detail === undefined ? {} : { detail: status.detail }),
+      ...(status?.logTail === undefined ? {} : { logTail: status.logTail }),
+      workspaces: Math.max(1, this.bindingsFor(hostKey).length),
+      ...(base.autoSyncPlugins ? { plugins: this.syncablePlugins() } : {})
     }
+  }
+
+  /** 会自动同步到远端的插件清单（读本地 web profile；结果缓存，profile 变动时刷新一次）。 */
+  private syncablePlugins(): string[] {
+    if (this.pluginCache === undefined) {
+      try {
+        this.pluginCache = collectPluginPackages(readWebProfile())
+      } catch {
+        this.pluginCache = []
+      }
+    }
+    return this.pluginCache
   }
 
   /** 把工作区里填的配置补齐默认值（代理回落到插件配置）。 */

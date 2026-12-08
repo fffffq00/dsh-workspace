@@ -4,8 +4,9 @@
  * @FilePath: /dsh-workspace/src/client/page/WorkspacePage.tsx
  */
 import { useEffect, useMemo, useState } from 'react'
-import { Button, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Menu, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import { IconChevronLeft, IconPlus } from '../icons.js'
+import { IconMore } from '../sidebar/ui.js'
 import type { HostView } from '../../types.js'
 import type { WorkspaceApi } from '../api.js'
 import type { Translate } from '../context.js'
@@ -22,7 +23,10 @@ import { SidebarPane } from './SidebarPane.js'
 import { MemoryPane } from '../memory/MemoryPane.js'
 import { LanPane } from '../lan/LanPane.js'
 import { RemoteServerPane } from './RemoteServerPane.js'
+import { RemoteServerBanner } from './RemoteServerProgress.js'
+import { WorkspacePropertiesModal } from './WorkspacePropertiesModal.js'
 import { useWorkspace, messageOf } from './useWorkspace.js'
+import type { RemoteServerStatusView } from '../../wire/remote-server.js'
 import { AutoUnlockDialog, ChangePasswordDialog, HostKeyDialog, SetupBanner, UnlockBanner } from './vault.js'
 
 /** 浏览器端 xterm 的回滚行数（与宿主端 scrollback 各自独立：宿主存的是回放用的原始字节）。 */
@@ -80,6 +84,12 @@ function WorkspacePageInner(props: WorkspacePageProps) {
   const [changingPassword, setChangingPassword] = useState(false)
   const [enablingAutoUnlock, setEnablingAutoUnlock] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
+  /** 头部「更多」菜单。 */
+  const [headMenu, setHeadMenu] = useState(false)
+  /** 「属性」弹窗：open 与预选（选中的主机 → 该主机下的工作区）分开，未选中主机时也能打开。 */
+  const [propsOpen, setPropsOpen] = useState(false)
+  /** 远端 Server 的实时状态：顶部状态条与「属性」都读它。 */
+  const [serverStatuses, setServerStatuses] = useState<RemoteServerStatusView[]>([])
 
   const hosts = state?.hosts ?? []
   const groups = state?.groups ?? []
@@ -92,6 +102,39 @@ function WorkspacePageInner(props: WorkspacePageProps) {
   const notify = (text: string): void => setToast(text)
   /** 把失败以 toast 呈现；vault-locked / host-key 已由 model.call 路由，不重复提示。 */
   const report = (error: unknown): void => notify(t('error.generic', { message: messageOf(error) }))
+
+  /**
+   * 顶部状态条的数据源：只在有 Server 模式工作区时轮询，agentless 用户零额外请求。
+   * 进行中的引导会自己推进，2 秒一次足够让进度条动起来。
+   */
+  useEffect(() => {
+    let alive = true
+    const load = async (): Promise<void> => {
+      try {
+        const result = await props.api.call('remoteServer', { op: 'status' })
+        if (alive) setServerStatuses(result.statuses)
+      } catch {
+        // 宿主未装配远端服务时静默：顶部状态条本来就不该出现。
+      }
+    }
+    void load()
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void load()
+    }, 3000)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [props.api])
+
+  /** 「重试」：对失败的主机重新 ensure。 */
+  const retryServer = (hostKey: string): void => {
+    void props.api
+      .call('remoteServer', { op: 'action', action: 'ensure', hostKey })
+      .then((result) => setServerStatuses(result.statuses))
+      .catch(report)
+  }
 
   // ---------------------------------------------------------------- 操作
 
@@ -215,13 +258,52 @@ function WorkspacePageInner(props: WorkspacePageProps) {
         <span>{t('back')}</span>
       </button>
 
-      {/* 头部只留标题与简介：「上锁」「更多」（改主密码 / 导出 / 导入）都在「全局配置」页签里 */}
+      {/* 头部：标题、简介，右上角「更多」（属性 / 远端服务面板 / 全局配置） */}
       <div className="dshws-head">
         <div className="dshws-head-text">
           <h2 className="dshws-title">{t('title')}</h2>
           <p className="dshws-intro">{t('intro')}</p>
         </div>
+        <div className="dshws-head-actions">
+          <Menu
+            open={headMenu}
+            align="end"
+            portal
+            anchor={
+              <button
+                type="button"
+                className="dshws-ibtn"
+                aria-label={t('common.more')}
+                title={t('common.more')}
+                onClick={() => setHeadMenu(!headMenu)}
+              >
+                <IconMore size={15} />
+              </button>
+            }
+            items={[
+              { id: 'properties', label: t('menu.properties') },
+              { id: 'remote', label: t('menu.remoteServer') },
+              { type: 'separator' },
+              { id: 'settings', label: t('menu.settings') }
+            ]}
+            onClose={() => setHeadMenu(false)}
+            onSelect={(id) => {
+              setHeadMenu(false)
+              if (id === 'properties') setPropsOpen(true)
+              if (id === 'remote') setSection('remote')
+              if (id === 'settings') setSection('settings')
+            }}
+          />
+        </div>
       </div>
+
+      {/* 远端 Server 初始化 / 出错时的顶部醒目提示条（ready 后自动消失）。 */}
+      <RemoteServerBanner
+        t={t}
+        statuses={serverStatuses}
+        onRetry={retryServer}
+        onDetails={() => setSection('remote')}
+      />
 
       {state !== null && !state.ssh2.available ? (
         <div className="dshws-banner" data-tone="error">
@@ -411,7 +493,13 @@ function WorkspacePageInner(props: WorkspacePageProps) {
 
         {section === 'remote' ? (
           <div className="dshws-scroll">
-            <RemoteServerPane t={t} api={props.api} notify={notify} onError={report} />
+            <RemoteServerPane
+              t={t}
+              api={props.api}
+              notify={notify}
+              onError={report}
+              onStatuses={setServerStatuses}
+            />
           </div>
         ) : null}
 
@@ -460,8 +548,7 @@ function WorkspacePageInner(props: WorkspacePageProps) {
         />
       ) : null}
 
-      {groupDialog.mode !== 'closed' ? (
-        <GroupForm
+      {groupDialog.mode !== 'closed' ? (        <GroupForm
           t={t}
           open
           group={editingGroup}
@@ -511,6 +598,23 @@ function WorkspacePageInner(props: WorkspacePageProps) {
           await model.call('forgetHostKey', { id: hostId })
           notify(t('hostKey.forgotten'))
         }}
+      />
+
+      {/* 「属性」：只读一览，修改入口都跳回对应面板，避免两处写状态。 */}
+      <WorkspacePropertiesModal
+        t={t}
+        api={props.api}
+        open={propsOpen}
+        onClose={() => setPropsOpen(false)}
+        onChangeMode={() => {
+          setPropsOpen(false)
+          setSection('remote')
+        }}
+        onOpenPanel={() => {
+          setPropsOpen(false)
+          setSection('remote')
+        }}
+        notify={notify}
       />
 
       {toast !== null ? <Toast text={toast} onDone={() => setToast(null)} /> : null}

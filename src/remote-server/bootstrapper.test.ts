@@ -343,19 +343,47 @@ describe('引导器', () => {
   })
 
   it('无 flock 时降级为 mkdir 原子目录锁，并在结束后清理', async () => {
-    const state = { pid: 5, port: 23456, token: 't', startedAt: 'x', hostKey: 'root@h:22' }
     const shell = new FakeShell()
       .on(/node -v/, { stdout: 'v24.9.0' })
       .on(/--version/, { stdout: '0.2.2' })
       .on(/command -v flock/, { stdout: 'NO' })
       .on(/mkdir .*remote-server\.lock\.d/, { stdout: 'LOCKED' })
-      .on(/cat .*remote-server\.json/, { stdout: serializeState(state) })
-      .on(/kill -0 5/, { stdout: 'S\nnode dsh web' })
-      .on(/\/dev\/tcp/, { stdout: 'OPEN' })
-    const bootstrapper = new RemoteServerBootstrapper({ hostKey: 'root@h:22', config: baseConfig, shell })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=t' })
+      .on(/pgrep -f/, { stdout: '5' })
+      .on(/setsid nohup/, { stdout: '5' })
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      sleep: async () => undefined
+    })
     await bootstrapper.ensure()
     expect(shell.ran(/mkdir .*remote-server\.lock\.d/)).toBe(true)
     expect(shell.ran(/rm -rf .*remote-server\.lock\.d/)).toBe(true)
+  })
+
+  it('已有健康实例时走快路径：跳过安装与加锁，直接复用', async () => {
+    const state = { pid: 5, port: 23456, token: 't', startedAt: 'x', hostKey: 'root@h:22' }
+    const shell = new FakeShell()
+      .on(/cat .*remote-server\.json/, { stdout: serializeState(state) })
+      .on(/kill -0 5/, { stdout: 'S\nnode dsh web' })
+      .on(/\/dev\/tcp/, { stdout: 'OPEN' })
+    const progress: Array<{ progress: number; stage: string }> = []
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      onProgress: (p) => progress.push({ progress: p.progress, stage: p.stage })
+    })
+    const result = await bootstrapper.ensure()
+    expect(result).toMatchObject({ remotePort: 23456, token: 't', reused: true })
+    // 安装阶段全跳过：不查 node、不查 dsh、不加锁
+    expect(shell.ran(/node -v/)).toBe(false)
+    expect(shell.ran(/--version/)).toBe(false)
+    expect(shell.ran(/flock -n|mkdir .*lock\.d/)).toBe(false)
+    expect(progress).toContainEqual({ progress: 80, stage: 'reuse' })
   })
 
   it('状态文件属于别的主机时忽略并重新引导', async () => {

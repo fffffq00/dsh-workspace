@@ -833,6 +833,10 @@ const zh: Record<string, string> = {
   'common.more': '更多',
   'common.copy': '复制',
   'common.copied': '已复制',
+  // 页面头部「更多」菜单
+  'menu.properties': '属性',
+  'menu.remoteServer': '远端服务',
+  'menu.settings': '全局配置',
   'error.generic': '操作失败：{message}'
 }
 
@@ -1637,6 +1641,10 @@ const en: Record<string, string> = {
   'common.more': 'More',
   'common.copy': 'Copy',
   'common.copied': 'Copied',
+  // Page header "more" menu
+  'menu.properties': 'Properties',
+  'menu.remoteServer': 'Remote server',
+  'menu.settings': 'Settings',
   'error.generic': 'Failed: {message}'
 }
 

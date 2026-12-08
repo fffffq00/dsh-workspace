@@ -14,8 +14,10 @@
 - tool-offload：本地会话通过 SSH 隧道从远端拉取工具 Schema（`/_dshws_tools/list`）并注册同名工具，执行转发到远端（`/_dshws_tools/call`）；底座工具（read / write / edit / bash / glob / grep …）**永不**被接管，仍走本插件自己的远程通道；端点要求 loopback + Bearer 令牌（`src/remote-server/offload.ts`、`offload-route.ts`）。
 - 远端安装本插件：默认「本地 `npm pack` → SFTP 上传 → `dsh plugin --profile web add <tgz>`」（内网 GPU 节点无需访问 npm registry），也支持 git / npm 来源；远端 profile 已有本插件时跳过（`src/remote-server/workspace-install.ts`、`host.ts`）。
 - 前端：添加远程工作区弹窗新增「连接模式」三选一 + 「自动同步本地插件」勾选 + 高级选项（代理 / 安装命令 / 安装来源）；工作区页新增「远端服务」分区，展示状态（未连接 / 初始化远端中… / 已连接 (localPort → remotePort) / 重连中 / 错误）与运维操作（连接、重启远端 Server、查看远端日志、立即同步插件、断开隧道、新标签页打开）（`src/client/page/RemoteServerPane.tsx`、`AddWorkspaceFlow.tsx`）。
+- 初始化进度条：状态结构新增 `progress`（0–100）/ `stage`（阶段标识）/ `detail`（当前命令或最近一行日志）。阶段固定为 10% 检查 SSH 与远端 Node、30% 安装或校验远端 dsh、45% 安装本插件、55% 同步插件、80% 拉起 `dsh web` 守护进程、95% 建隧道、100% 就绪；同一主机已有健康实例时走**快路径**直接跳到 80% 并进隧道，不重复安装。进度只增不减（乱序上报不会让进度条回退），隧道断线自愈时回到 95%、恢复后回到 100%。前端在工作区页顶部渲染醒目状态条、在「远端服务」卡片内渲染内联进度条（百分比 + 阶段名 + 实时命令 + 失败阶段 + 最后 30 行日志 + 重试），引导失败时进度条切错误态（`src/remote-server/progress.ts`、`bootstrapper.ts`、`service.ts`、`src/client/page/RemoteServerProgress.tsx`）。
+- 工作区「属性」弹窗：工作区页右上角「更多」菜单新增「属性」，只读展示名称、远端 / 本地路径（均可一键复制）、SSH 主机、连接模式（本地 / 轻量远程 SSH / 完整代理 / 仅工具卸载）、连接状态、`127.0.0.1:<localPort> → 127.0.0.1:<remotePort>` 端口映射、同主机共用实例数、已配置的同步插件清单与安装代理，并提供「修改连接模式」「打开远端服务面板」「在新标签页打开远端 DSH」入口；多个工作区时可在弹窗内切换（`src/client/page/WorkspacePropertiesModal.tsx`）。
 - 新增配置项：`remoteServerProxy`（安装用代理，默认空）、`remoteServerLaunchTimeoutSeconds`（引导等待上限，默认 60s）。
-- 测试：新增 `src/remote-server/*.test.ts`（引导器与日志解析 / 僵尸进程判定 / Windows 路径过滤、隧道分配与自愈回收、代理头与 token 重写、offload Schema 发现与调用转发、服务编排与单主机复用），并补充 `bindings.test.ts` 的 serverMode 向后兼容与主机级去重用例。
+- 测试：新增 `src/remote-server/*.test.ts`（引导器与日志解析 / 僵尸进程判定 / Windows 路径过滤、隧道分配与自愈回收、代理头与 token 重写、offload Schema 发现与调用转发、服务编排与单主机复用、进度模型），并补充 `bindings.test.ts` 的 serverMode 向后兼容与主机级去重用例。
 ## 0.14.0（2026-11-23）
 
 - 新增：独立的手机 H5 页面 `/dsh-workspace/m/`（只能经「远程访问」反向代理打开，受登录 cookie 保护，本机直连返回 404）。不加载宿主 Web 外壳，自带 React 独立打包、按面板分片懒加载并预压缩 gzip，首屏入口 gzip 约 56KB（原外壳主包约 970KB 且未压缩）。手机访问首页时代理 302 跳到 H5；页面菜单「切换桌面版」写入 `dshws_desktop` cookie，30 天内不再跳转。

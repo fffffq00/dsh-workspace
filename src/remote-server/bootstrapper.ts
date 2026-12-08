@@ -47,6 +47,7 @@ import {
   type RemoteServerState
 } from './state.js'
 import type { RemoteServerConfig } from './config.js'
+import { progressOf, type BootstrapProgress, type BootstrapStage } from './progress.js'
 
 /** 引导结果：可直接交给隧道管理器。 */
 export interface BootstrapResult {
@@ -66,7 +67,9 @@ export class BootstrapError extends Error {
   constructor(
     message: string,
     readonly detail: string | undefined,
-    readonly steps: readonly string[]
+    readonly steps: readonly string[],
+    /** 失败时所在的阶段（前端据此把进度条切成错误态并标明阶段）。 */
+    readonly stage?: BootstrapStage
   ) {
     super(message)
     this.name = 'BootstrapError'
@@ -78,8 +81,8 @@ export interface BootstrapOptions {
   hostKey: string
   config: RemoteServerConfig
   shell: RemoteShell
-  /** 进程内通知（前端「初始化远端中...」的进度）。 */
-  onProgress?: (step: string) => void
+  /** 进程内通知（前端进度条：百分比 + 阶段 + 当前命令）。 */
+  onProgress?: (progress: BootstrapProgress) => void
   /** 轮询日志等待启动的最长时间。 */
   launchTimeoutMs?: number
   /** 轮询间隔。 */
@@ -90,7 +93,7 @@ export interface BootstrapOptions {
    * 在远端安装 dsh-workspace 本身（远端要跑本插件才能提供 offload 端点与 web UI）。
    * 由宿主提供：它持有 SFTP 通道与本地打包能力；单测不传则跳过。
    */
-  installWorkspace?: (step: (text: string) => void) => Promise<void>
+  installWorkspace?: (step: (text: string, stage?: BootstrapStage) => void) => Promise<void>
   /** 生成 offload token（默认随机）。 */
   randomToken?: () => string
   /** 时钟（测试用）。 */
@@ -128,47 +131,76 @@ function randomHex(): string {
  * 远端引导器。无状态：每次调用都从远端现状重新判断，所以并发安全依赖那把锁。
  */
 export class RemoteServerBootstrapper {
+  /** 当前阶段：报错时把它塞进 BootstrapError，前端据此标记失败阶段。 */
+  private stage: BootstrapStage = 'check-env'
+
   constructor(private readonly options: BootstrapOptions) {}
 
-  private progress(step: string): void {
-    this.options.onProgress?.(step)
+  private progress(step: string, stage?: BootstrapStage): void {
+    if (stage !== undefined) this.stage = stage
+    this.options.onProgress?.(progressOf(this.stage, step))
   }
 
   /** 幂等引导：复用或拉起，返回端口与 token。 */
   async ensure(steps: string[] = []): Promise<BootstrapResult> {
     const { shell, config } = this.options
-    const step = (text: string): void => {
+    const step = (text: string, stage?: BootstrapStage): void => {
       steps.push(text)
-      this.progress(text)
+      this.progress(text, stage)
     }
+
+    // 快路径：同一台主机上已经有健康的远端 dsh 时，安装阶段全部跳过，直接给端口与 token。
+    // 这是「单主机多工作区复用」的常见情形（第二个工作区、休眠唤醒后重进），
+    // 每次都跑 node 探测 + 插件同步纯属浪费，进度条也会莫名其妙地来回跳。
+    const reused = await this.tryReuse(step)
+    if (reused !== undefined) return { ...reused, steps }
 
     await this.ensureNode(step)
     await this.ensureDsh(step)
     // 远端要提供 offload 端点与 Web UI，必须先装上本插件本身；失败不阻断 server 启动
     // （full-proxy 只用远端原生 dsh，缺本插件只影响 tool-offload 的端点）。
     if (this.options.installWorkspace !== undefined) {
+      this.stage = 'install-workspace'
+      step('检查远端是否已安装 dsh-workspace…', 'install-workspace')
       try {
-        await this.options.installWorkspace(step)
+        await this.options.installWorkspace((text) => step(text, 'install-workspace'))
       } catch (error) {
-        step(`远端安装 dsh-workspace 失败（tool-offload 端点将不可用）：${error instanceof Error ? error.message : String(error)}`)
+        step(`远端安装 dsh-workspace 失败（tool-offload 端点将不可用）：${error instanceof Error ? error.message : String(error)}`, 'install-workspace')
       }
     }
     if (config.autoSyncPlugins === true && this.options.pluginSync !== undefined) {
+      this.stage = 'sync-plugins'
+      step('准备同步本地插件清单…', 'sync-plugins')
       await this.syncPlugins(step)
     }
     return await this.withLock(async () => await this.reuseOrLaunch(step, steps))
   }
 
+  /**
+   * 不动任何东西，只看远端现状：状态文件属于本机 + 进程存活（非僵尸）+ 端口可连。
+   * 命中就返回引导结果，让调用方跳过安装阶段。
+   */
+  private async tryReuse(step: (text: string, stage?: BootstrapStage) => void): Promise<BootstrapResult | undefined> {
+    const existing = await this.readState()
+    if (existing === undefined) return undefined
+    if (existing.hostKey !== '' && existing.hostKey !== this.options.hostKey) return undefined
+    const alive = await this.processAlive(existing.pid)
+    if (!alive || !(await this.healthy(existing))) return undefined
+    step(`复用远端 dsh（pid ${existing.pid}，端口 ${existing.port}），跳过安装阶段`, 'reuse')
+    return await this.adopt(existing, true)
+  }
+
   // ---------------------------------------------------------------- node / dsh
 
-  private async ensureNode(step: (text: string) => void): Promise<void> {
+  private async ensureNode(step: (text: string, stage?: BootstrapStage) => void): Promise<void> {
     const result = await this.options.shell.run(withPath('node -v 2>/dev/null'), { timeoutMs: 15_000 })
     const version = parseNodeVersion(result.stdout)
     if (!ok(result) || version === undefined) {
       throw new BootstrapError(
         '远端没有可用的 node（非交互 SSH 的 PATH 里找不到）。请先在远端安装 Node.js >= 24.9.0，或在主机配置里补全 PATH。',
         result.stderr.trim() || undefined,
-        []
+        [],
+        this.stage
       )
     }
     const text = version.join('.')
@@ -176,10 +208,11 @@ export class RemoteServerBootstrapper {
       throw new BootstrapError(
         `远端 Node.js 版本过低：${text}，dsh 要求 >= 24.9.0。请升级远端 Node 后重试。`,
         undefined,
-        []
+        [],
+        this.stage
       )
     }
-    step(`远端 Node.js ${text}`)
+    step(`远端 Node.js ${text}`, 'check-env')
   }
 
   private dshBin(): string {
@@ -195,14 +228,14 @@ export class RemoteServerBootstrapper {
     return text === undefined || text === '' ? undefined : text
   }
 
-  private async ensureDsh(step: (text: string) => void): Promise<void> {
+  private async ensureDsh(step: (text: string, stage?: BootstrapStage) => void): Promise<void> {
     const existing = await this.dshVersion()
     if (existing !== undefined) {
-      step(`远端 dsh 已安装（${existing}）`)
+      step(`远端 dsh 已安装（${existing}）`, 'install-dsh')
       return
     }
     const command = this.options.config.installCommand ?? 'npm install -g @deepseek-ai/dsh'
-    step(`远端未找到 dsh，开始安装：${command}`)
+    step(`远端未找到 dsh，开始安装：${command}`, 'install-dsh')
     const result = await this.options.shell.run(withPath(withProxy(command, this.options.config.proxy)), {
       timeoutMs: INSTALL_TIMEOUT_MS,
       maxBytes: 512 * 1024
@@ -211,7 +244,8 @@ export class RemoteServerBootstrapper {
       throw new BootstrapError(
         '远端安装 dsh 失败。若这台机器没有外网，请在主机配置里填写 HTTP 代理，或改为离线安装后再试。',
         tailLines(`${result.stdout}\n${result.stderr}`, 30),
-        []
+        [],
+        this.stage
       )
     }
     const version = await this.dshVersion()
@@ -219,15 +253,16 @@ export class RemoteServerBootstrapper {
       throw new BootstrapError(
         'dsh 安装命令返回成功，但仍无法执行 dsh --version（可能是 PATH 未生效或全局 bin 目录不在 PATH）。',
         tailLines(`${result.stdout}\n${result.stderr}`, 30),
-        []
+        [],
+        this.stage
       )
     }
-    step(`dsh 安装完成（${version}）`)
+    step(`dsh 安装完成（${version}）`, 'install-dsh')
   }
 
   // ---------------------------------------------------------------- 插件同步
 
-  private async syncPlugins(step: (text: string) => void): Promise<void> {
+  private async syncPlugins(step: (text: string, stage?: BootstrapStage) => void): Promise<void> {
     const source = this.options.pluginSync
     if (source === undefined) return
     let packages: string[]
@@ -240,7 +275,7 @@ export class RemoteServerBootstrapper {
     if (packages.length > 0) {
       // 一次性安装，避免每条命令都起一个 pnpm；失败不阻断（缺插件只影响对应功能）。
       const list = packages.map(shQuote).join(' ')
-      step(`同步 ${packages.length} 个插件到远端：${packages.join(', ')}`)
+      step(`同步 ${packages.length} 个插件到远端：${packages.join(', ')}`, 'sync-plugins')
       const result = await this.options.shell.run(
         withPath(withProxy(`${shQuote(this.dshBin())} plugin --profile web add ${list}`, this.options.config.proxy)),
         { timeoutMs: INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
@@ -248,7 +283,7 @@ export class RemoteServerBootstrapper {
       if (!ok(result)) {
         step(`插件同步未全部成功（可稍后手动重试）：${tailLines(result.stderr || result.stdout, 5)}`)
       } else {
-        step('插件同步完成')
+        step('插件同步完成', 'sync-plugins')
       }
     }
     try {
@@ -285,7 +320,7 @@ export class RemoteServerBootstrapper {
         this.progress('另一轮远端引导正在进行，等待其完成…')
         const waited = await this.waitForState()
         if (waited !== undefined) return (await this.adopt(waited, true)) as T
-        throw new BootstrapError('另一轮远端引导正在进行且未在预期时间内完成，请稍后重试。', undefined, [])
+        throw new BootstrapError('另一轮远端引导正在进行且未在预期时间内完成，请稍后重试。', undefined, [], this.stage)
       }
       try {
         return await fn()
@@ -304,7 +339,7 @@ export class RemoteServerBootstrapper {
       this.progress('另一轮远端引导正在进行，等待其完成…')
       const waited = await this.waitForState()
       if (waited !== undefined) return (await this.adopt(waited, true)) as T
-      throw new BootstrapError('另一轮远端引导正在进行且未在预期时间内完成，请稍后重试。', undefined, [])
+      throw new BootstrapError('另一轮远端引导正在进行且未在预期时间内完成，请稍后重试。', undefined, [], this.stage)
     }
     try {
       return await fn()
@@ -359,7 +394,7 @@ export class RemoteServerBootstrapper {
     }
   }
 
-  private async reuseOrLaunch(step: (text: string) => void, steps: string[]): Promise<BootstrapResult> {
+  private async reuseOrLaunch(step: (text: string, stage?: BootstrapStage) => void, steps: string[]): Promise<BootstrapResult> {
     const existing = await this.readState()
     if (existing !== undefined && existing.hostKey !== '' && existing.hostKey !== this.options.hostKey) {
       step(`状态文件属于另一台主机（${existing.hostKey}），忽略并重新引导`)
@@ -367,7 +402,7 @@ export class RemoteServerBootstrapper {
       const alive = await this.processAlive(existing.pid)
       const healthy = alive && (await this.healthy(existing))
       if (alive && healthy) {
-        step(`复用远端 dsh（pid ${existing.pid}，端口 ${existing.port}）`)
+        step(`复用远端 dsh（pid ${existing.pid}，端口 ${existing.port}）`, 'reuse')
         return { ...(await this.adopt(existing, true)), steps }
       }
       step(`残留状态不可用（pid ${existing.pid} 存活=${alive}，端口 ${existing.port} 可连=${healthy}），重新拉起`)
@@ -376,7 +411,7 @@ export class RemoteServerBootstrapper {
     await this.options.shell.run(removeFileCommand(REMOTE_STATE_FILE), { timeoutMs: 10_000 })
     const port = await this.pickPort()
     const offloadToken = this.options.randomToken?.() ?? randomHex()
-    step(`远端分配端口 ${port}`)
+    step(`远端分配端口 ${port}`, 'launch')
     await this.launch(step, port, offloadToken)
     const state = await this.awaitLaunch(step)
     const written = serializeState({
@@ -389,8 +424,8 @@ export class RemoteServerBootstrapper {
       ...(state.version === undefined ? {} : { version: state.version })
     })
     const write = await this.options.shell.run(writeFileCommand(REMOTE_STATE_FILE, written), { timeoutMs: 20_000 })
-    if (!ok(write)) throw new BootstrapError('远端 dsh 已启动，但写入状态文件失败（下次会重新引导）。', tailLines(write.stderr, 10), steps)
-    step(`远端 dsh 已启动（pid ${state.pid}，端口 ${state.port}）`)
+    if (!ok(write)) throw new BootstrapError('远端 dsh 已启动，但写入状态文件失败（下次会重新引导）。', tailLines(write.stderr, 10), steps, this.stage)
+    step(`远端 dsh 已启动（pid ${state.pid}，端口 ${state.port}）`, 'launch')
     return { remotePort: state.port, token: state.token, offloadToken, pid: state.pid, reused: false, steps }
   }
 
@@ -408,7 +443,7 @@ export class RemoteServerBootstrapper {
   }
 
   /** 拉起守护进程：脱离终端、日志落盘、stdin 关闭（三者缺一都会让 SSH 通道挂住）。 */
-  private async launch(step: (text: string) => void, port: number, offloadToken: string): Promise<void> {
+  private async launch(step: (text: string, stage?: BootstrapStage) => void, port: number, offloadToken: string): Promise<void> {
     const bin = shQuote(this.dshBin())
     const portArg = port === 0 ? '' : ` --port ${port}`
     // 守护进程绝不能带 HTTP_PROXY：它要回环请求自己（插件端点、健康检查），
@@ -425,10 +460,10 @@ export class RemoteServerBootstrapper {
       `setsid nohup ${bin} web --no-open --host 127.0.0.1${portArg} >> ${REMOTE_LOG_FILE} 2>&1 < /dev/null & ` +
       `else nohup ${bin} web --no-open --host 127.0.0.1${portArg} >> ${REMOTE_LOG_FILE} 2>&1 < /dev/null & fi; ` +
       `echo $!`
-    step('正在拉起远端 dsh web（setsid + nohup）…')
+    step('正在拉起远端 dsh web（setsid + nohup）…', 'launch')
     const result = await this.options.shell.run(withPath(script), { timeoutMs: 60_000 })
     if (!ok(result)) {
-      throw new BootstrapError('拉起远端 dsh web 失败。', tailLines(`${result.stdout}\n${result.stderr}`, 30), [])
+      throw new BootstrapError('拉起远端 dsh web 失败。', tailLines(`${result.stdout}\n${result.stderr}`, 30), [], this.stage)
     }
   }
 
@@ -436,7 +471,7 @@ export class RemoteServerBootstrapper {
    * 轮询日志，直到出现 `dsh web: <url>`。
    * 同时监控：日志里已经出现致命错误就提前失败，把最后 30 行抛给前端。
    */
-  private async awaitLaunch(step: (text: string) => void): Promise<RemoteServerState> {
+  private async awaitLaunch(step: (text: string, stage?: BootstrapStage) => void): Promise<RemoteServerState> {
     const sleep = this.options.sleep ?? defaultSleep
     const timeout = this.options.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS
     const interval = this.options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
@@ -457,14 +492,18 @@ export class RemoteServerBootstrapper {
           hostKey: this.options.hostKey
         }
       }
+      // 日志还在滚动：把最后一行非空内容作为 detail，用户能看出「在动」。
+      const tail = tailLines(lastLog, 1)
+      if (tail !== '') step(`等待远端 dsh 就绪：${tail}`, 'launch')
       if (Date.now() >= deadline) break
       await sleep(interval)
     } while (Date.now() < deadline)
-    step('远端 dsh 启动超时')
+    step('远端 dsh 启动超时', 'launch')
     throw new BootstrapError(
       `远端 dsh web 在 ${Math.round(timeout / 1000)} 秒内没有就绪。`,
       tailLines(lastLog, 30) || '（远端日志为空）',
-      []
+      [],
+      this.stage
     )
   }
 

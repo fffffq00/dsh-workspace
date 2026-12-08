@@ -12,6 +12,18 @@ export type WireConnectionMode = 'agentless' | 'full-proxy' | 'tool-offload'
 /** 前端展示的 Server 状态。 */
 export type WireServerPhase = 'idle' | 'bootstrapping' | 'connecting' | 'ready' | 'reconnecting' | 'error'
 
+/** 引导阶段标识（文案在 locale 里按 `rs.stage.<id>` 查）。 */
+export type WireServerStage =
+  | 'check-env'
+  | 'install-dsh'
+  | 'install-workspace'
+  | 'sync-plugins'
+  | 'reuse'
+  | 'launch'
+  | 'tunnel'
+  | 'ready'
+  | 'error'
+
 /** 单个主机（hostKey）的 Server 状态。 */
 export interface RemoteServerStatusView {
   /** 规范化主机键 `user@host:port`。 */
@@ -25,10 +37,18 @@ export interface RemoteServerStatusView {
   url?: string
   /** 引导 / 连接过程的最新一步。 */
   step?: string
+  /** 进度百分比（0–100）。 */
+  progress?: number
+  /** 当前阶段标识。 */
+  stage?: WireServerStage
+  /** 当前正在执行的命令 / 最近一行日志。 */
+  detail?: string
   reconnectCount: number
   lastError?: string
   /** 失败时远端日志尾部。 */
   logTail?: string
+  /** 失败发生在哪个阶段。 */
+  errorStage?: WireServerStage
   /** 该主机下挂了多少个工作区（多工作区复用提示）。 */
   workspaces: number
 }
@@ -56,6 +76,20 @@ export interface RemoteWorkspaceServerView {
   /** 新标签页入口（ready 时才有）。 */
   url?: string
   lastError?: string
+  /** 进度百分比（0–100），未连接时为 undefined。 */
+  progress?: number
+  /** 当前阶段标识。 */
+  stage?: WireServerStage
+  /** 当前正在执行的命令 / 最近一行日志。 */
+  detail?: string
+  /** 引导失败时的远端日志尾部。 */
+  logTail?: string
+  /** 该主机下挂了多少个工作区（含本工作区；用于「N 个工作区共用此实例」）。 */
+  workspaces?: number
+  /** 安装用 HTTP 代理（属性面板展示）。 */
+  proxy?: string
+  /** 自动同步时会安装的插件清单（属性面板展示）。 */
+  plugins?: string[]
 }
 
 /** 新建 / 编辑工作区时的 serverMode 输入。 */

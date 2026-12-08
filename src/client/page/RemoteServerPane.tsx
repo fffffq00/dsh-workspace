@@ -12,6 +12,7 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Translate } from '../context.js'
 import type { WorkspaceApi } from '../api.js'
 import type { RemoteServerAction, RemoteServerStatusView, WireServerPhase } from '../../wire/remote-server.js'
+import { ServerProgress, showsProgress } from './RemoteServerProgress.js'
 import { messageOf } from './useWorkspace.js'
 
 export interface RemoteServerPaneProps {
@@ -114,7 +115,14 @@ export function RemoteServerPane(props: RemoteServerPaneProps) {
             </header>
 
             {status.step !== undefined ? <div className="dshws-rs-step">{status.step}</div> : null}
-            {status.lastError !== undefined ? (
+            {showsProgress(status) ? (
+              <ServerProgress
+                t={t}
+                status={status}
+                onRetry={() => void run(status.hostKey, 'ensure')}
+              />
+            ) : null}
+            {status.lastError !== undefined && status.phase !== 'error' ? (
               <div className="dshws-rs-error">
                 <strong>{t('rs.error.title')}</strong>
                 <span>{status.lastError}</span>

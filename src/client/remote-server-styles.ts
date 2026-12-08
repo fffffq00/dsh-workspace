@@ -50,4 +50,74 @@ export const REMOTE_SERVER_CSS = `
   background: var(--dsw-alias-bg-secondary); border-radius: 6px; white-space: pre-wrap; word-break: break-all;
 }
 .dshws-pane-note { padding: 12px; font-size: 13px; color: var(--dsw-alias-label-tertiary); }
+
+/* ---------------------------------------------------------------- 进度条 */
+
+/* 等宽文本（端口、主机键、路径、命令）：宿主没有通用的 mono 工具类，
+   而 .dshws-mono 之前只挂在输入框上，这里补一条通用规则。 */
+.dshws-mono { font-family: var(--dsw-font-family-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); }
+
+/* 顶部状态条：进度条嵌在 banner 里，宽度跟着文本区。 */
+.dshws-rs-banner { align-items: flex-start; }
+.dshws-rs-banner .dshws-banner-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.dshws-rs-banner-title { font-weight: 600; }
+.dshws-rs-banner-actions { flex-shrink: 0; }
+
+.dshws-rs-progress { display: flex; flex-direction: column; gap: 6px; }
+.dshws-rs-progress[data-compact='true'] { gap: 4px; }
+.dshws-rs-progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.dshws-rs-progress-title { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.dshws-rs-progress-percent { font-size: 12px; color: var(--dsw-alias-label-tertiary); }
+.dshws-rs-progress-track {
+  height: 6px; border-radius: 999px; overflow: hidden; background: var(--dsw-alias-bg-secondary);
+  border: 1px solid var(--dsw-alias-border-secondary);
+}
+.dshws-rs-progress[data-compact='true'] .dshws-rs-progress-track { height: 4px; }
+.dshws-rs-progress-fill {
+  height: 100%; border-radius: 999px; background: var(--dsw-alias-brand-primary, #4d6bfe);
+  transition: width 300ms ease;
+}
+/* 进行中：填充条带流动高光，避免「百分比没动」时看着像卡死。 */
+.dshws-rs-progress:not([data-failed='true']) .dshws-rs-progress-fill {
+  background-image: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, .35) 50%, rgba(255, 255, 255, 0) 100%);
+  background-size: 200% 100%;
+  animation: dshws-rs-flow 1.6s linear infinite;
+}
+@keyframes dshws-rs-flow { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.dshws-rs-progress[data-failed='true'] .dshws-rs-progress-fill { background: var(--dsw-alias-status-error, #f85149); }
+.dshws-rs-progress-detail {
+  font-size: 12px; color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dshws-rs-progress-error { font-size: 12px; color: var(--dsw-alias-status-error, #f85149); }
+.dshws-rs-progress-log {
+  margin: 0; padding: 8px; max-height: 180px; overflow: auto; font-size: 12px; line-height: 1.5;
+  background: var(--dsw-alias-bg-secondary); border-radius: 6px; white-space: pre-wrap; word-break: break-all;
+}
+.dshws-rs-progress-actions { display: flex; gap: 8px; }
+
+/* ---------------------------------------------------------------- 「属性」弹窗 */
+
+.dshws-props { display: flex; flex-direction: column; gap: 16px; font-size: 13px; }
+.dshws-props-picker { display: flex; align-items: center; gap: 8px; }
+.dshws-props-picker .dshws-select { flex: 1; }
+.dshws-props-section { display: flex; flex-direction: column; gap: 8px; }
+.dshws-props-title {
+  margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--dsw-alias-label-tertiary);
+}
+.dshws-props-row { display: flex; align-items: flex-start; gap: 12px; }
+.dshws-props-label { flex: 0 0 108px; color: var(--dsw-alias-label-secondary); }
+.dshws-props-value {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  color: var(--dsw-alias-label-primary); word-break: break-all;
+}
+.dshws-props-path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dshws-props-muted { color: var(--dsw-alias-label-tertiary); }
+.dshws-props-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.dshws-props-phase[data-phase='ready'] { color: var(--dsw-alias-status-success, #2ea043); }
+.dshws-props-phase[data-phase='error'] { color: var(--dsw-alias-status-error, #f85149); }
+.dshws-props-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.dshws-props-note { font-size: 13px; color: var(--dsw-alias-label-tertiary); }
+.dshws-props-error { font-size: 13px; color: var(--dsw-alias-status-error, #f85149); }
 `

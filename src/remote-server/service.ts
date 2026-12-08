@@ -10,6 +10,7 @@ import { BootstrapError, RemoteServerBootstrapper, type BootstrapResult, type Pl
 import { hostKeyOf, type RemoteServerConfig } from './config.js'
 import type { RemoteShell } from './shell.js'
 import { TunnelManager, type TunnelDialer, type TunnelPhase } from './tunnel-manager.js'
+import { mergeProgress, progressOf, type BootstrapProgress, type BootstrapStage } from './progress.js'
 import type { RemoteServerState } from './state.js'
 
 /** 前端看到的状态（比隧道状态多一层「引导」语义）。 */
@@ -26,6 +27,14 @@ export interface ServerStatus {
   url?: string
   /** 引导 / 连接过程的最新一步（「初始化远端中...」的副标题）。 */
   step?: string
+  /** 进度百分比（0–100）。 */
+  progress?: number
+  /** 当前阶段标识。 */
+  stage?: BootstrapStage
+  /** 当前正在执行的命令 / 最近一行日志。 */
+  detail?: string
+  /** 失败发生在哪个阶段。 */
+  errorStage?: BootstrapStage
   reconnectCount: number
   lastError?: string
   /** 远端日志尾部（仅错误时填充，供前端展开）。 */
@@ -60,6 +69,8 @@ interface Entry {
   token: string | undefined
   offloadToken: string | undefined
   step: string | undefined
+  progress: BootstrapProgress | undefined
+  errorStage: BootstrapStage | undefined
   lastError: string | undefined
   logTail: string | undefined
   pending: Promise<BootstrapResult & { localPort: number }> | undefined
@@ -83,6 +94,17 @@ export class RemoteServerService {
           entry.localPort = status.localPort ?? entry.localPort
           entry.phase = mapTunnelPhase(status.phase, entry.phase)
           if (status.lastError !== undefined) entry.lastError = status.lastError
+          // 隧道自愈时同步进度：重连中回到 95%，恢复后到 100%，前端进度条据此闭环。
+          if (entry.phase === 'reconnecting') {
+            entry.progress = mergeProgress(entry.progress, progressOf('tunnel', '隧道断开，正在重连…'))
+            entry.step = '隧道断开，正在重连…'
+          } else if (entry.phase === 'ready' && entry.progress !== undefined && entry.progress.stage !== 'ready') {
+            entry.progress = progressOf('ready', `${entry.localPort ?? '?'} → ${entry.remotePort ?? '?'}`)
+            entry.step = undefined
+          } else if (entry.phase === 'error') {
+            entry.progress = progressOf('error', entry.lastError)
+            entry.errorStage = 'tunnel'
+          }
           this.emit(entry)
         },
         ...(deps.log === undefined
@@ -137,6 +159,14 @@ export class RemoteServerService {
       ...(entry.localPort === undefined ? {} : { localPort: entry.localPort }),
       ...(ready ? { url: `http://127.0.0.1:${entry.localPort}/?token=${entry.token ?? ''}` } : {}),
       ...(entry.step === undefined ? {} : { step: entry.step }),
+      ...(entry.progress === undefined
+        ? {}
+        : {
+            progress: entry.progress.progress,
+            stage: entry.progress.stage,
+            ...(entry.progress.detail === undefined ? {} : { detail: entry.progress.detail })
+          }),
+      ...(entry.errorStage === undefined ? {} : { errorStage: entry.errorStage }),
       reconnectCount: 0,
       ...(entry.lastError === undefined ? {} : { lastError: entry.lastError }),
       ...(entry.logTail === undefined ? {} : { logTail: entry.logTail })
@@ -145,6 +175,13 @@ export class RemoteServerService {
 
   private emit(entry: Entry): void {
     this.deps.onStatus?.(this.snapshot(entry))
+  }
+
+  /** 合并一次进度上报（只增不减），同时刷新 step 文案。 */
+  private applyProgress(entry: Entry, next: BootstrapProgress): void {
+    entry.progress = mergeProgress(entry.progress, next)
+    entry.step = next.detail ?? entry.step
+    this.emit(entry)
   }
 
   /**
@@ -203,6 +240,8 @@ export class RemoteServerService {
         token: config.token,
         offloadToken: config.offloadToken,
         step: undefined,
+        progress: undefined,
+        errorStage: undefined,
         lastError: undefined,
         logTail: undefined,
         pending: undefined
@@ -219,6 +258,8 @@ export class RemoteServerService {
     entry.phase = 'bootstrapping'
     entry.lastError = undefined
     entry.logTail = undefined
+    entry.errorStage = undefined
+    entry.progress = progressOf('check-env', '正在初始化远端…')
     entry.step = '正在初始化远端…'
     this.emit(entry)
     try {
@@ -229,7 +270,7 @@ export class RemoteServerService {
       entry.offloadToken = result.offloadToken ?? entry.offloadToken
       entry.phase = 'connecting'
       entry.step = '正在建立 SSH 隧道…'
-      this.emit(entry)
+      this.applyProgress(entry, progressOf('tunnel', `127.0.0.1 → 127.0.0.1:${result.remotePort}`))
       const localPort = await this.tunnels.ensure({
         hostKey: entry.hostKey,
         hostId: entry.hostId,
@@ -238,12 +279,19 @@ export class RemoteServerService {
       entry.localPort = localPort
       entry.phase = 'ready'
       entry.step = undefined
-      this.emit(entry)
+      this.applyProgress(entry, progressOf('ready', `${localPort} → ${result.remotePort}`))
       return { ...result, localPort }
     } catch (error) {
       entry.phase = 'error'
       entry.lastError = error instanceof Error ? error.message : String(error)
       if (error instanceof BootstrapError && error.detail !== undefined) entry.logTail = error.detail
+      if (error instanceof BootstrapError && error.stage !== undefined) {
+        entry.errorStage = error.stage
+        entry.progress = progressOf('error', entry.lastError)
+      } else if (entry.progress !== undefined) {
+        entry.errorStage = entry.progress.stage
+        entry.progress = { ...entry.progress, stage: 'error' }
+      }
       entry.step = undefined
       this.emit(entry)
       throw error
@@ -255,10 +303,7 @@ export class RemoteServerService {
       hostKey: entry.hostKey,
       config: entry.config,
       shell: this.deps.shellFor(entry.hostId),
-      onProgress: (step) => {
-        entry.step = step
-        this.emit(entry)
-      },
+      onProgress: (progress) => this.applyProgress(entry, progress),
       ...(this.deps.installWorkspace === undefined
         ? {}
         : { installWorkspace: (step: (text: string) => void) => this.deps.installWorkspace?.(entry.hostId, step) ?? Promise.resolve() }),
@@ -277,6 +322,10 @@ export class RemoteServerService {
     const entry = this.entryOf(hostId, hostKey, config)
     entry.phase = 'bootstrapping'
     entry.step = '正在重启远端 Server…'
+    entry.errorStage = undefined
+    entry.lastError = undefined
+    entry.logTail = undefined
+    entry.progress = progressOf('check-env', '正在重启远端 Server…')
     this.emit(entry)
     try {
       const bootstrapper = this.makeBootstrapper(entry)
@@ -287,14 +336,19 @@ export class RemoteServerService {
       entry.remotePort = result.remotePort
       entry.token = result.token
       entry.offloadToken = result.offloadToken ?? entry.offloadToken
+      entry.phase = 'connecting'
+      this.applyProgress(entry, progressOf('tunnel', `127.0.0.1 → 127.0.0.1:${result.remotePort}`))
       entry.localPort = await this.tunnels.ensure({ hostKey, hostId, remotePort: result.remotePort })
       entry.phase = 'ready'
       entry.step = undefined
-      this.emit(entry)
+      this.applyProgress(entry, progressOf('ready', `${entry.localPort} → ${result.remotePort}`))
       return this.snapshot(entry)
     } catch (error) {
       entry.phase = 'error'
       entry.lastError = error instanceof Error ? error.message : String(error)
+      if (error instanceof BootstrapError && error.detail !== undefined) entry.logTail = error.detail
+      entry.errorStage = error instanceof BootstrapError && error.stage !== undefined ? error.stage : entry.progress?.stage
+      entry.progress = progressOf('error', entry.lastError)
       entry.step = undefined
       this.emit(entry)
       throw error
@@ -331,7 +385,10 @@ export class RemoteServerService {
     entry.localPort = undefined
     entry.phase = 'idle'
     entry.step = undefined
+    entry.progress = undefined
+    entry.errorStage = undefined
     entry.lastError = undefined
+    entry.logTail = undefined
     this.emit(entry)
   }
 
