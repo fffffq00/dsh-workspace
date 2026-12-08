@@ -54,6 +54,26 @@ export interface RemoteServerConfig {
   autoRegisterWorkspace?: boolean
   /** 是否同步本机全局记忆（默认 false，记忆带个人内容需显式开启）。 */
   syncMemory?: boolean
+  /**
+   * 要同步到该主机的插件白名单（包名）。
+   *
+   * 语义（与 `proxy` 一样是**主机级**设置，一次写回该主机下所有 Server 工作区）：
+   * - `undefined` → 全量（老行为，向后兼容）
+   * - `[]` → 一个都不同步
+   * - `['a','b']` → 只同步这两个
+   *
+   * 之所以用白名单而不是黑名单：本机 profile 里常有纯 UI / 宿主类插件
+   * （如 `dsh-skill-hub`、`billion-context`），把它们装到内网 GPU 节点纯属浪费，
+   * 而「默认全量 + 用户取消勾选」的体验比「默认空 + 用户逐个加」好得多。
+   */
+  syncPlugins?: string[]
+  /**
+   * 该工作区**禁用**的插件包名（工作区级，与主机白名单是两个维度）。
+   *
+   * 缺省 / `undefined` = 全部启用。用「禁用」而不是「启用」：
+   * 远端新装一个插件后应当自动生效，而不是要用户再回来勾一次。
+   */
+  disabledPlugins?: string[]
   /** 安装 dsh / 插件时内联的 HTTP 代理（例如 http://10.7.26.129:7890）；空 = 不用代理。 */
   proxy?: string
   /** 远端安装 dsh 的命令模板，默认 `npm install -g @deepseek-ai/dsh`。 */
@@ -107,6 +127,47 @@ export function shouldRegisterWorkspace(config: RemoteServerConfig): boolean {
   return config.autoRegisterWorkspace !== false
 }
 
+// ---------------------------------------------------------------- 插件白名单 / 启用判定
+
+/**
+ * 某插件包名是否在该主机的同步白名单内。
+ *
+ * `syncPlugins === undefined` 表示「不设限」（老工作区行为完全不变）；
+ * 空数组表示「一个都不同步」—— 这两种语义必须区分开，否则用户清空勾选
+ * 反而会退化成全量同步。
+ */
+export function pluginInWhitelist(config: RemoteServerConfig | undefined, name: string): boolean {
+  const list = config?.syncPlugins
+  if (list === undefined) return true
+  return list.includes(name)
+}
+
+/**
+ * 按白名单过滤一份插件清单（保序）。
+ * 未设置白名单时原样返回，保证调用方不需要分支。
+ */
+export function filterByWhitelist(config: RemoteServerConfig | undefined, names: readonly string[]): string[] {
+  const list = config?.syncPlugins
+  if (list === undefined) return [...names]
+  const allowed = new Set(list)
+  return names.filter((name) => allowed.has(name))
+}
+
+/**
+ * 该工作区已禁用的插件集合（空集合 = 全部启用）。
+ * 返回 `ReadonlySet` 而不是数组：offload 过滤是热路径，逐条 `includes` 是 O(n²)。
+ */
+export function disabledPluginSet(config: RemoteServerConfig | undefined): ReadonlySet<string> {
+  return new Set(config?.disabledPlugins ?? [])
+}
+
+/** 某插件是否在该工作区启用（未设置 disabledPlugins 时全部启用）。 */
+export function pluginEnabled(config: RemoteServerConfig | undefined, name: string): boolean {
+  const list = config?.disabledPlugins
+  if (list === undefined) return true
+  return !list.includes(name)
+}
+
 function str(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
@@ -122,6 +183,32 @@ function portOf(value: unknown): number | undefined {
 
 function submodeOf(value: unknown): RemoteServerSubmode {
   return value === 'tool-offload' ? 'tool-offload' : 'full-proxy'
+}
+
+/** 插件包名清单的上限：足够覆盖真实 profile，又能挡住恶意/误写的超大数组。 */
+export const PLUGIN_LIST_MAX = 200
+
+/**
+ * 归一化一份插件包名清单。
+ *
+ * 与 `str()` 不同，这里**空数组有意义**（`[]` = 一个都不要），所以必须区分
+ * 「不是数组」→ undefined 与「是空数组」→ `[]`。去重按首次出现顺序保留，
+ * 方便 UI 稳定展示。
+ */
+export function pluginListOf(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const name = item.trim()
+    if (name === '' || name.length > 300) continue
+    if (seen.has(name)) continue
+    seen.add(name)
+    out.push(name)
+    if (out.length >= PLUGIN_LIST_MAX) break
+  }
+  return out
 }
 
 function installSourceOf(value: unknown): WorkspaceInstallSource | undefined {
@@ -164,6 +251,10 @@ export function normalizeServerConfig(input: unknown): RemoteServerConfig | unde
   if (typeof raw.autoSyncProfile === 'boolean') config.autoSyncProfile = raw.autoSyncProfile
   if (typeof raw.autoRegisterWorkspace === 'boolean') config.autoRegisterWorkspace = raw.autoRegisterWorkspace
   if (typeof raw.syncMemory === 'boolean') config.syncMemory = raw.syncMemory
+  const syncPlugins = pluginListOf(raw.syncPlugins)
+  if (syncPlugins !== undefined) config.syncPlugins = syncPlugins
+  const disabledPlugins = pluginListOf(raw.disabledPlugins)
+  if (disabledPlugins !== undefined) config.disabledPlugins = disabledPlugins
   const proxy = str(raw.proxy, 2000)
   if (proxy !== undefined) config.proxy = proxy
   const installCommand = str(raw.installCommand, 4000)
@@ -187,6 +278,10 @@ export function serializeServerConfig(config: RemoteServerConfig | undefined): R
   if (config.autoSyncProfile !== undefined) out.autoSyncProfile = config.autoSyncProfile
   if (config.autoRegisterWorkspace !== undefined) out.autoRegisterWorkspace = config.autoRegisterWorkspace
   if (config.syncMemory !== undefined) out.syncMemory = config.syncMemory
+  if (config.syncPlugins !== undefined) out.syncPlugins = config.syncPlugins
+  // 空禁用列表等价于「没有禁用项」，不写回文件（保持绑定文件干净）。
+  // 注意 syncPlugins 的 [] 不能省：它表示「一个都不同步」，与 undefined 语义相反。
+  if (config.disabledPlugins !== undefined && config.disabledPlugins.length > 0) out.disabledPlugins = config.disabledPlugins
   if (config.proxy !== undefined) out.proxy = config.proxy
   if (config.installCommand !== undefined) out.installCommand = config.installCommand
   if (config.workspaceSource !== undefined) out.workspaceSource = config.workspaceSource

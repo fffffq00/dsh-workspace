@@ -1156,7 +1156,23 @@ export class WorkspaceGateway extends RemoteService {
               ? existing?.workspaceSource === undefined
                 ? {}
                 : { workspaceSource: existing.workspaceSource }
-              : { workspaceSource: input.serverMode.workspaceSource })
+              : { workspaceSource: input.serverMode.workspaceSource }),
+            // 插件白名单 / 禁用列表：null 与 [] 语义不同，必须原样区分。
+            // 主机级白名单写回该主机所有工作区（与 proxy 一致），见下方的统一归一。
+            ...(input.serverMode.syncPlugins === undefined
+              ? existing?.syncPlugins === undefined
+                ? {}
+                : { syncPlugins: existing.syncPlugins }
+              : input.serverMode.syncPlugins === null
+                ? {}
+                : { syncPlugins: input.serverMode.syncPlugins }),
+            ...(input.serverMode.disabledPlugins === undefined
+              ? existing?.disabledPlugins === undefined
+                ? {}
+                : { disabledPlugins: existing.disabledPlugins }
+              : input.serverMode.disabledPlugins.length === 0
+                ? {}
+                : { disabledPlugins: input.serverMode.disabledPlugins })
           })
         }
         svc?.refreshBindings()
@@ -1197,6 +1213,32 @@ export class WorkspaceGateway extends RemoteService {
         svc.setProxy(input.hostKey, input.proxy)
         this.rt.log.info('', 'remote-server', `远端安装代理已${input.proxy.trim() === '' ? '清除' : '设置为'}：${input.hostKey}`)
         return { statuses: svc.statuses().map(toStatusView(svc)) }
+      }
+      if (input.op === 'sync-plugins-config') {
+        // 主机级白名单：与代理同理，一次写回该主机下所有 Server 工作区。
+        // 只改配置，不触发安装 —— 用户点「立即同步插件」时才真正装。
+        svc.setSyncPlugins(input.hostKey, input.plugins)
+        this.rt.log.info(
+          '',
+          'remote-server',
+          input.plugins === null
+            ? `插件同步白名单已恢复全量：${input.hostKey}`
+            : `插件同步白名单已更新（${input.plugins.length} 个）：${input.hostKey}`
+        )
+        return { statuses: svc.statuses().map(toStatusView(svc)) }
+      }
+      if (input.op === 'workspace-plugins') {
+        // 工作区级禁用列表：只影响本地 offload 注册哪些远端工具，远端进程不动。
+        svc.setDisabledPlugins(input.localPath, input.disabled)
+        this.rt.log.info(
+          '',
+          'remote-server',
+          `工作区已${input.disabled.length === 0 ? '启用全部插件' : `禁用 ${input.disabled.length} 个插件`}：${input.localPath}`
+        )
+        return { statuses: svc.statuses().map(toStatusView(svc)) }
+      }
+      if (input.op === 'plugin-tools') {
+        return { statuses: svc.statuses().map(toStatusView(svc)), plugins: await svc.pluginTools(input.hostKey, input.localPath) }
       }
       const result = await svc.action(input.hostKey, input.action)
       return {

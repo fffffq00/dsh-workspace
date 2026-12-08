@@ -22,6 +22,7 @@ import { FilesPane } from './FilesPane.js'
 import { SettingsPane } from './SettingsPane.js'
 import { SidebarPane } from './SidebarPane.js'
 import { MemoryPane } from '../memory/MemoryPane.js'
+import { PluginsPane } from './PluginsPane.js'
 import { LanPane } from '../lan/LanPane.js'
 import { RemoteServerPane } from './RemoteServerPane.js'
 import { RemoteServerBanner } from './RemoteServerProgress.js'
@@ -36,7 +37,7 @@ const CLIENT_SCROLLBACK_LINES = 5000
 const INITIAL_COLS = 120
 const INITIAL_ROWS = 32
 
-type Section = 'hosts' | 'files' | 'terminals' | 'logs' | 'memory' | 'sidebar' | 'lan' | 'remote' | 'settings'
+type Section = 'hosts' | 'files' | 'terminals' | 'logs' | 'memory' | 'plugins' | 'sidebar' | 'lan' | 'remote' | 'settings'
 
 export interface WorkspacePageProps {
   t: Translate
@@ -357,7 +358,7 @@ function WorkspacePageInner(props: WorkspacePageProps) {
       ) : null}
 
       <div className="dshws-sections" role="tablist">
-        {(['hosts', 'files', 'terminals', 'logs', 'memory', 'sidebar', 'lan', 'remote', 'settings'] as const).map((key) => (
+        {(['hosts', 'files', 'terminals', 'logs', 'memory', 'plugins', 'sidebar', 'lan', 'remote', 'settings'] as const).map((key) => (
           <button
             key={key}
             type="button"
@@ -483,6 +484,12 @@ function WorkspacePageInner(props: WorkspacePageProps) {
         {section === 'memory' ? (
           <div className="dshws-scroll">
             <MemoryPane t={t} call={model.call} notify={notify} onError={report} />
+          </div>
+        ) : null}
+
+        {section === 'plugins' ? (
+          <div className="dshws-scroll">
+            <PluginsPane t={t} call={model.call} notify={notify} onError={report} />
           </div>
         ) : null}
 

@@ -1,4 +1,4 @@
-﻿/*
+/*
  * @Description: dsh-workspace 宿主入口
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/index.ts
@@ -40,6 +40,8 @@ import { RemoteServerHost } from './remote-server/host.js'
 import { REMOTE_PROXY_PREFIX, createRemoteProxyHandler, createRemoteUpgradeHandler } from './remote-server/proxy.js'
 import { OFFLOAD_ROUTE_PREFIX, createOffloadHandler, type ToolsFace } from './remote-server/offload-route.js'
 import { createHttpTransport, registerOffloadTools, type RemoteToolSchema } from './remote-server/offload.js'
+import { disabledPluginSet } from './remote-server/config.js'
+import { createToolOwnerIndex } from './remote-server/tool-owner.js'
 import type { RemoteBinding } from './workspace/bindings.js'
 
 export const name = 'dsh-workspace'
@@ -420,6 +422,7 @@ function mountOffloadTools(
         schemas: cached,
         cwd: remoteDir,
         scope: agent,
+        disabledPlugins: disabledPluginSet(binding.server),
         log: (message, detail) => {
           if (detail === undefined) runtime.log.info(binding.hostId, 'remote-server', message)
           else runtime.log.warn(binding.hostId, 'remote-server', message, detail)
@@ -459,6 +462,7 @@ function mountOffloadTools(
       registry: registry as never,
       cwd: remoteDir,
       scope: agent,
+      disabledPlugins: disabledPluginSet(binding.server),
       log: (message, detail) => {
         if (detail === undefined) runtime.log.info(binding.hostId, 'remote-server', message)
         else runtime.log.warn(binding.hostId, 'remote-server', message, detail)
@@ -696,6 +700,21 @@ function mountTerminalSocket(ctx: Context, runtime: WorkspaceRuntime): void {
   // 本进程若运行在远端、且被引导器赋予了 offload 令牌，就暴露工具端点供本地插件拉取。
   const offloadToken = process.env.DSHWS_OFFLOAD_TOKEN?.trim() ?? ''
   if (offloadToken !== '') {
+    // 工具 → 插件归属索引：/list 要告诉本地「这个工具属于哪个插件」，
+    // 本地才能按工作区过滤。归因失败的工具不带 pluginName（上层按默认启用处理）。
+    let toolOwners: ReturnType<typeof createToolOwnerIndex> | undefined
+    try {
+      const toolsService = getService(ctx, 'tools')
+      if (typeof toolsService === 'object' && toolsService !== null) {
+        toolOwners = createToolOwnerIndex(toolsService)
+        if (!toolOwners.active) {
+          runtime.log.warn('', 'remote-server', '工具归属补丁未生效：远端工具将全部按「未知插件」上报（默认启用）。')
+        }
+      }
+    } catch {
+      // tools 服务还没就绪：不归因，端点仍可用。
+    }
+    ctx.effect(() => () => toolOwners?.dispose(), 'dsh-workspace: tool owner index')
     ctx.effect(
       () =>
         face.webServer.register({
@@ -710,6 +729,7 @@ function mountTerminalSocket(ctx: Context, runtime: WorkspaceRuntime): void {
                 return undefined
               }
             },
+            ...(toolOwners === undefined ? {} : { ownerOf: (name: string) => toolOwners?.ownerOf(name) }),
             log: (message: string, detail?: string) => runtime.log.warn('', 'remote-server', message, detail)
           })
         }),

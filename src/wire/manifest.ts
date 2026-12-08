@@ -224,6 +224,9 @@ const INPUTS: Record<MethodName, z.ZodType> = {
 /** 远端 Server 模式：按 op 分派（status / action），工作区绑定由 createRemoteWorkspace 带 serverMode。 */
 function remoteServerSchema() {
   const hostKey = z.string().trim().min(1).max(500)
+  /** 插件包名：npm 包名允许 `@scope/name`，最长 214 是 npm 上限，这里放宽到 300。 */
+  const pluginName = z.string().trim().min(1).max(300)
+  const pluginList = z.array(pluginName).max(200)
   const serverMode = z
     .object({
       enabled: z.boolean(),
@@ -232,6 +235,10 @@ function remoteServerSchema() {
       autoSyncProfile: z.boolean().optional(),
       autoRegisterWorkspace: z.boolean().optional(),
       syncMemory: z.boolean().optional(),
+      /** 主机级插件同步白名单；null = 恢复全量。 */
+      syncPlugins: pluginList.nullable().optional(),
+      /** 工作区级禁用插件（[] = 全部启用）。 */
+      disabledPlugins: pluginList.optional(),
       proxy: z.string().max(2000).optional(),
       installCommand: z.string().max(4000).optional(),
       workspaceSource: z
@@ -251,7 +258,13 @@ function remoteServerSchema() {
     /** 后台开始引导（不等待结果）：创建弹窗确认后立即调用，进度靠 status 轮询。 */
     z.object({ op: z.literal('warm'), hostKey }).strict(),
     /** 设置 / 清除该主机的远端安装代理（空串 = 清除）。 */
-    z.object({ op: z.literal('proxy'), hostKey, proxy: z.string().trim().max(2000) }).strict()
+    z.object({ op: z.literal('proxy'), hostKey, proxy: z.string().trim().max(2000) }).strict(),
+    /** 写主机级插件同步白名单（null = 恢复全量）。 */
+    z.object({ op: z.literal('sync-plugins-config'), hostKey, plugins: pluginList.nullable() }).strict(),
+    /** 写某工作区禁用的插件（[] = 全部启用）。 */
+    z.object({ op: z.literal('workspace-plugins'), localPath: z.string().min(1).max(4096), disabled: pluginList }).strict(),
+    /** 查询「插件」页数据。 */
+    z.object({ op: z.literal('plugin-tools'), hostKey, localPath: z.string().min(1).max(4096) }).strict()
   ])
 }
 

@@ -179,4 +179,15 @@ export const REMOTE_SERVER_CSS = `
 .dshws-props-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .dshws-props-note { font-size: 13px; color: var(--dsw-alias-label-tertiary); }
 .dshws-props-error { font-size: 13px; color: var(--dsw-alias-status-error, #f85149); }
+
+/* ---------- 「插件」标签页 ---------- */
+/* 一行一个插件：左侧名字 + 说明，右侧开关。名字可能很长（@scope/name），必须能换行。 */
+.dshws-mem-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px;
+  margin-top: 8px; min-width: 0;
+}
+.dshws-mem-row:hover { border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); }
+.dshws-mem-row .dshws-mem-node-label { font-size: 13px; word-break: break-all; }
+.dshws-mem-row .dshws-mem-hint { flex: 0 1 auto; }
 `

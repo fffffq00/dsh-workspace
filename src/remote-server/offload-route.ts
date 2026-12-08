@@ -134,15 +134,22 @@ function readBody(req: IncomingMessage, limit: number): Promise<string> {
 }
 
 /** 工具 Schema 的模型可见字段（与本地注册时用的字段一一对应）。 */
-export function projectSchema(definition: unknown): { name: string; description: string; parameters: unknown; output?: unknown } | undefined {
+export function projectSchema(
+  definition: unknown,
+  ownerOf?: (name: string) => string | undefined
+): { name: string; description: string; parameters: unknown; output?: unknown; pluginName?: string } | undefined {
   const tool = definition as ToolLike
   if (typeof tool.name !== 'string' || tool.name === '') return undefined
   const out = tool.output as { schema?: unknown } | undefined
+  const owner = ownerOf?.(tool.name)
   return {
     name: tool.name,
     description: typeof tool.description === 'string' ? tool.description : '',
     parameters: tool.parameters ?? { type: 'object', properties: {} },
-    ...(out?.schema === undefined ? {} : { output: out.schema })
+    ...(out?.schema === undefined ? {} : { output: out.schema }),
+    // 归因失败时**不写** pluginName：让上层统一按「默认启用」处理，
+    // 而不是在这里编一个包名。
+    ...(owner === undefined || owner === '' ? {} : { pluginName: owner })
   }
 }
 
@@ -154,6 +161,11 @@ export interface OffloadRouteDeps {
   /** 允许暴露的工具名（默认排除底座工具）。 */
   allow?: readonly string[]
   deny?: readonly string[]
+  /**
+   * 工具归属查询（工具名 → 注册它的插件包名）。
+   * 由 `tool-owner.ts` 的归因索引提供；不传 = 全部按未归因处理。
+   */
+  ownerOf?(name: string): string | undefined
   log?(message: string, detail?: string): void
   /** 单次调用超时。 */
   callTimeoutMs?: number
@@ -182,7 +194,7 @@ export function createOffloadHandler(deps: OffloadRouteDeps): (req: IncomingMess
       if (tools === undefined) return json(res, 503, { error: { message: '工具服务未就绪' } })
       const definitions = tools.definitions(undefined)
       const list = definitions
-        .map(projectSchema)
+        .map((definition) => projectSchema(definition, deps.ownerOf))
         .filter((s): s is NonNullable<typeof s> => s !== undefined)
         .filter((s) => !deny.has(s.name) && (allow === undefined || allow.has(s.name)))
       return json(res, 200, { tools: list })

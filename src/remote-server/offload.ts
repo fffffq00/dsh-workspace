@@ -35,6 +35,13 @@ export interface RemoteToolSchema {
    * `"value" must be an object`，明明远端执行成功却报错。
    */
   output?: unknown
+  /**
+   * 注册该工具的插件包名（远端 `/_dshws_tools/list` 下发）。
+   *
+   * 归因失败时远端**不带**这个字段 —— 此时按「未知归属」处理并默认启用，
+   * 绝不能因为归因失败就把工具过滤掉。
+   */
+  pluginName?: string
 }
 
 /** 拉取 / 调用的传输层（测试可替换）。 */
@@ -170,7 +177,12 @@ export function createHttpTransport(options: OffloadClientOptions): OffloadTrans
 function isSchema(value: unknown): value is RemoteToolSchema {
   if (typeof value !== 'object' || value === null) return false
   const obj = value as Record<string, unknown>
-  return typeof obj.name === 'string' && obj.name !== '' && typeof obj.description === 'string'
+  return (
+    typeof obj.name === 'string' &&
+    obj.name !== '' &&
+    typeof obj.description === 'string' &&
+    (obj.pluginName === undefined || typeof obj.pluginName === 'string')
+  )
 }
 
 /**
@@ -212,6 +224,14 @@ export interface OffloadRegistrationOptions {
    * 确认确实是远端版本 —— 否则说明被同名工具遮蔽，必须报出来而不是假装成功。
    */
   scope?: unknown
+  /**
+   * 该工作区**禁用**的插件集合。`undefined` / 空集 = 全部启用（老行为）。
+   *
+   * 用「禁用」而不是「启用」：远端新装插件后应当自动生效，不必让用户回来勾一次。
+   * 过滤发生在**本地**：远端进程完全不知道谁被禁用，所以开关即时生效，
+   * 不需要重启远端 Server。未归因（无 `pluginName`）的工具永远保留。
+   */
+  disabledPlugins?: ReadonlySet<string>
   log?(message: string, detail?: string): void
 }
 
@@ -247,16 +267,24 @@ export const BASE_TOOL_NAMES: readonly string[] = [
 /**
  * 从远端 Schema 里挑出要接管的工具。
  * 默认排除底座工具（它们由本插件自己的远程实现负责）。
+ *
+ * `disabledPlugins` 非空时，归属命中禁用集合的工具被过滤；未归因的工具保留
+ * （归因失败不能变成「工具消失」）。
  */
 export function selectOffloadTools(
   schemas: readonly RemoteToolSchema[],
-  options: { allow?: readonly string[]; deny?: readonly string[] } = {}
+  options: { allow?: readonly string[]; deny?: readonly string[]; disabledPlugins?: ReadonlySet<string> } = {}
 ): RemoteToolSchema[] {
   const deny = new Set([...BASE_TOOL_NAMES, ...(options.deny ?? [])])
   const allow = options.allow === undefined ? undefined : new Set(options.allow)
+  const disabled = options.disabledPlugins
   return schemas.filter((schema) => {
     if (deny.has(schema.name)) return false
     if (allow !== undefined && !allow.has(schema.name)) return false
+    if (disabled !== undefined && disabled.size > 0) {
+      const owner = schema.pluginName
+      if (owner !== undefined && owner !== '' && disabled.has(owner)) return false
+    }
     return true
   })
 }
@@ -283,7 +311,8 @@ export function registerOffloadTools(options: OffloadRegistrationOptions): Offlo
   const mount = (schemas: readonly RemoteToolSchema[]): string[] => {
     const selected = selectOffloadTools(schemas, {
       ...(options.allow === undefined ? {} : { allow: options.allow }),
-      ...(options.deny === undefined ? {} : { deny: options.deny })
+      ...(options.deny === undefined ? {} : { deny: options.deny }),
+      ...(options.disabledPlugins === undefined ? {} : { disabledPlugins: options.disabledPlugins })
     })
     if (disposed) return []
     const mounted: string[] = []

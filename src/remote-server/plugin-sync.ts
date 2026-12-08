@@ -35,6 +35,14 @@ export interface PluginSyncOptions {
   exclude?: readonly string[]
   /** 是否同步配置文件（默认 true）。 */
   syncFiles?: boolean
+  /**
+   * 只同步这些包名（主机级白名单）。
+   *
+   * `undefined` = 不设限（全量，老行为）；`[]` = 一个都不同步。
+   * 过滤发生在**收集阶段**而不是安装阶段：这样 `specs()` 与 `packages()`
+   * 给出的清单始终与「实际会装什么」一致，前端展示不会撒谎。
+   */
+  only?: readonly string[]
 }
 
 export function webProfileDir(): string {
@@ -112,10 +120,12 @@ export function isLocalSpec(spec: string | undefined): boolean {
 export function collectPluginSpecs(profile: ProfilePackage | undefined, options: PluginSyncOptions = {}): PluginSpec[] {
   if (profile === undefined) return []
   const exclude = new Set([SELF_PACKAGE, ...(options.exclude ?? [])])
+  const only = options.only === undefined ? undefined : new Set(options.only)
   const out = new Map<string, PluginSpec>()
   const consider = (name: string, spec: string | undefined): void => {
     if (name === '' || exclude.has(name)) return
     if (name.startsWith('@deepseek-ai/')) return
+    if (only !== undefined && !only.has(name)) return
     if (out.has(name)) return
     const local = isLocalSpec(spec)
     const trimmed = spec?.trim()

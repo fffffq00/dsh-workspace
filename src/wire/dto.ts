@@ -24,6 +24,7 @@ import type { SubagentLiveResult, TeamTaskCreateInput, TeamTaskMutationResult, T
 import type { MemoryInput, MemoryOp, MemoryOutputs } from './memory.js'
 import type { LanInput, LanOutput } from './lan.js'
 import type {
+  RemotePluginsView,
   RemoteServerAction,
   RemoteServerActionResult,
   RemoteServerStatusView,
@@ -325,6 +326,15 @@ export type RemoteServerInput =
    * 传空串表示清除代理。
    */
   | { op: 'proxy'; hostKey: string; proxy: string }
+  /**
+   * 写某主机的「插件同步白名单」。`plugins: null` = 恢复全量（删字段）。
+   * 主机级设置：一次写回该主机下所有 Server 模式工作区。
+   */
+  | { op: 'sync-plugins-config'; hostKey: string; plugins: string[] | null }
+  /** 写某工作区禁用的插件（`[]` = 全部启用）。工作区级设置，只影响本地 offload 过滤。 */
+  | { op: 'workspace-plugins'; localPath: string; disabled: string[] }
+  /** 查询「插件」页所需的全部数据（白名单 / 候选 / 远端已注册分组 / 本工作区禁用项）。 */
+  | { op: 'plugin-tools'; hostKey: string; localPath: string }
 
 /** 远端 Server 模式的输出。 */
 export interface RemoteServerOutput {
@@ -333,6 +343,8 @@ export interface RemoteServerOutput {
   result?: RemoteServerActionResult
   /** configure 之后该工作区的最新视图。 */
   workspace?: RemoteWorkspaceView
+  /** 「插件」页的完整数据（`plugin-tools` op）。 */
+  plugins?: RemotePluginsView
 }
 
 export interface SftpWriteInput {

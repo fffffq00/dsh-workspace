@@ -84,6 +84,11 @@ export interface RemoteServerActionResult {
 export interface RemoteWorkspaceServerView {
   enabled: boolean
   submode: 'full-proxy' | 'tool-offload'
+  /**
+   * 规范化的 `user@host:port`（与 `remoteServer` 的 hostKey 同一取值）。
+   * 前端要用它发 `plugin-tools` / `sync-plugins-config`，所以随视图一起下发。
+   */
+  hostKey?: string
   remotePort?: number
   localPort?: number
   autoSyncPlugins: boolean
@@ -106,6 +111,54 @@ export interface RemoteWorkspaceServerView {
   proxy?: string
   /** 自动同步时会安装的插件清单（属性面板展示）。 */
   plugins?: string[]
+  /**
+   * 该主机生效的同步白名单；undefined = 全量（老行为）。
+   * 与 `plugins` 的区别：`plugins` 是「本机可同步的候选」，这里是「用户勾选后的结果」。
+   */
+  syncPlugins?: string[]
+  /** 该工作区已禁用的插件（工作区级开关）。 */
+  disabledPlugins?: string[]
+}
+
+/** 归因失败（工具不知道属于哪个插件）时使用的占位包名。 */
+export const UNKNOWN_PLUGIN = 'unknown'
+
+/** 一个远端工具的元数据（`/_dshws_tools/list` 的对外投影）。 */
+export interface RemoteToolInfo {
+  name: string
+  /** 注册该工具的插件包名；归因失败时为 `'unknown'`。 */
+  pluginName: string
+  description: string
+}
+
+/** 按插件聚合的远端工具组（「插件」页的卡片数据）。 */
+export interface RemotePluginGroup {
+  /** 插件包名；归因失败的工具统一归到 `'unknown'`。 */
+  pluginName: string
+  /** 该插件注册的工具名（已排序）。 */
+  tools: string[]
+  /** 该插件是否已同步到远端（false = 远端没装，属于「候选但未生效」）。 */
+  installed: boolean
+  /** 该插件在此工作区是否启用。 */
+  enabled: boolean
+}
+
+/** 「插件」页的一次完整查询结果。 */
+export interface RemotePluginsView {
+  hostKey: string
+  localPath: string
+  /** 该主机生效的同步白名单（undefined = 全量）。 */
+  syncPlugins?: string[]
+  /** 本机可同步的插件候选（已排除本插件自身与 `@deepseek-ai/*`）。 */
+  available: string[]
+  /** 默认建议不同步的插件及原因。 */
+  localOnly: Array<{ name: string; reason: string }>
+  /** 远端已注册的工具按插件聚合。 */
+  groups: RemotePluginGroup[]
+  /** 本工作区已禁用的插件。 */
+  disabledPlugins: string[]
+  /** 远端是否可达（false 时 `groups` 为空，UI 展示「未连接」）。 */
+  reachable: boolean
 }
 
 /** 新建 / 编辑工作区时的 serverMode 输入。 */
@@ -125,6 +178,13 @@ export interface SaveServerModeInput {
   installCommand?: string
   /** 远端 dsh-workspace 安装来源。 */
   workspaceSource?: { kind: 'tarball' } | { kind: 'git'; url: string } | { kind: 'npm'; spec: string }
+  /**
+   * 主机级插件同步白名单。`null` = 恢复全量（删字段）；数组 = 只同步这些。
+   * 只在「主机」维度生效：同一主机下的所有 Server 工作区共享。
+   */
+  syncPlugins?: string[] | null
+  /** 工作区级禁用插件（`[]` = 全部启用）。 */
+  disabledPlugins?: string[]
 }
 
 /** 三种模式的展示名（UI 与日志共用）。 */

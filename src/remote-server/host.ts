@@ -14,7 +14,9 @@ import { createSshShell, ok, readFileCommand, type RemoteShell } from './shell.j
 import { dialerFromConnection, type TunnelDialer } from './tunnel-manager.js'
 import { RemoteServerService, type ServerStatus } from './service.js'
 import type { PluginSyncReport } from './bootstrapper.js'
-import { hostKeyOf, shouldRegisterWorkspace, shouldSyncProfile, type RemoteServerConfig } from './config.js'
+import { hostKeyOf, pluginListOf, disabledPluginSet, shouldRegisterWorkspace, shouldSyncProfile, type RemoteServerConfig } from './config.js'
+import { pluginCatalog } from './plugin-catalog.js'
+import { createHttpTransport, type RemoteToolSchema } from './offload.js'
 import { collectPluginPackages, createPluginSyncSource, readWebProfile, SELF_PACKAGE } from './plugin-sync.js'
 import { createProfileSyncSource } from './profile-sync.js'
 import type { ProfileSyncSource, WorkspaceRegistrationTarget } from './bootstrapper.js'
@@ -26,7 +28,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { normalizeRemotePath } from '../sftp/remote-fs.js'
 import type { RemoteBinding } from '../workspace/bindings.js'
-import type { RemoteWorkspaceServerView } from '../wire/remote-server.js'
+import type { RemotePluginsView, RemotePluginGroup, RemoteWorkspaceServerView } from '../wire/remote-server.js'
+import { UNKNOWN_PLUGIN } from '../wire/remote-server.js'
 
 /** hostId 在保险箱里找不到时的错误。 */
 export class UnknownHostError extends Error {
@@ -126,7 +129,9 @@ export class RemoteServerHost {
   private pluginSyncFor(hostId: string): ReturnType<typeof createPluginSyncSource> | undefined {
     const config = this.configOfHost(hostId)
     if (config === undefined || config.autoSyncPlugins !== true) return undefined
-    return createPluginSyncSource()
+    // 主机级白名单：undefined = 全量（老行为），[] = 一个都不同步。
+    // 过滤放在收集阶段，`specs()` 与 `packages()` 才会和「实际会装什么」一致。
+    return createPluginSyncSource(config.syncPlugins === undefined ? {} : { only: config.syncPlugins })
   }
 
   /**
@@ -331,6 +336,41 @@ export class RemoteServerHost {
     this.refreshBindings()
   }
 
+  /**
+   * 设置 / 清除某主机的「插件同步白名单」。
+   *
+   * 与 `setProxy` 一样是**主机级**设置：同一台机器只跑一个远端进程、只装一次插件，
+   * 所以按 hostKey 一次性写回该主机下所有 Server 工作区。传 `null` = 恢复全量
+   * （删字段，文件格式回到旧样子），传 `[]` = 一个都不同步（两者语义不同，不能混）。
+   */
+  setSyncPlugins(hostKey: string, plugins: readonly string[] | null): void {
+    const normalized = plugins === null ? undefined : pluginListOf(plugins)
+    for (const binding of this.bindingsFor(hostKey)) {
+      if (binding.server === undefined) continue
+      const { syncPlugins: _drop, ...rest } = binding.server
+      this.rt.bindings.setServer(binding.localPath, normalized === undefined ? rest : { ...rest, syncPlugins: normalized })
+    }
+    this.refreshBindings()
+  }
+
+  /**
+   * 设置某工作区**禁用**的插件（工作区级，与主机白名单正交）。
+   *
+   * 只影响本地 offload 注册哪些远端工具，远端进程完全不动 —— 所以开关即时生效
+   * （下一次会话建立时），不需要重启远端 Server。
+   */
+  setDisabledPlugins(localPath: string, plugins: readonly string[]): void {
+    const normalized = pluginListOf(plugins) ?? []
+    const binding = this.rt.bindings.list().find((item) => item.localPath === localPath)
+    if (binding === undefined || binding.server === undefined) {
+      throw new Error(`没有找到该远端工作区：${localPath}`)
+    }
+    const { disabledPlugins: _drop, ...rest } = binding.server
+    // 空数组等价于「全部启用」，直接删字段：不往老文件里塞无意义的值。
+    this.rt.bindings.setServer(localPath, normalized.length === 0 ? rest : { ...rest, disabledPlugins: normalized })
+    this.refreshBindings()
+  }
+
   /** 该主机的全部状态（含未懒加载的主机：从绑定推出 idle）。 */
   statuses(): ServerStatus[] {
     this.refreshBindings()
@@ -383,6 +423,7 @@ export class RemoteServerHost {
     const status = this.service.status(hostKey)
     return {
       ...base,
+      hostKey,
       ...(binding.server.remotePort === undefined ? {} : { remotePort: binding.server.remotePort }),
       ...(binding.server.localPort === undefined ? {} : { localPort: binding.server.localPort }),
       phase: status?.phase ?? 'idle',
@@ -393,7 +434,9 @@ export class RemoteServerHost {
       ...(status?.detail === undefined ? {} : { detail: status.detail }),
       ...(status?.logTail === undefined ? {} : { logTail: status.logTail }),
       workspaces: Math.max(1, this.bindingsFor(hostKey).length),
-      ...(base.autoSyncPlugins ? { plugins: this.syncablePlugins() } : {})
+      ...(base.autoSyncPlugins ? { plugins: this.syncablePlugins() } : {}),
+      ...(binding.server.syncPlugins === undefined ? {} : { syncPlugins: binding.server.syncPlugins }),
+      ...(binding.server.disabledPlugins === undefined ? {} : { disabledPlugins: binding.server.disabledPlugins })
     }
   }
 
@@ -407,6 +450,39 @@ export class RemoteServerHost {
       }
     }
     return this.pluginCache
+  }
+
+  /**
+   * 「插件」页的数据：白名单 + 候选 + 远端已注册工具按插件聚合 + 本工作区禁用项。
+   *
+   * 远端不可达时**不抛错**：返回 `reachable: false`，前端展示「未连接」而不是红条，
+   * 因为「插件页打不开」不该等于「插件坏了」。
+   */
+  async pluginTools(hostKey: string, localPath: string): Promise<RemotePluginsView> {
+    const binding = this.rt.bindings.list().find((item) => item.localPath === localPath)
+    const config = binding?.server
+    const available = this.syncablePlugins()
+    const base = {
+      hostKey,
+      localPath,
+      available,
+      localOnly: pluginCatalog(available)
+        .filter((entry) => !entry.defaultOn)
+        .map((entry) => ({ name: entry.name, reason: entry.reason ?? '' })),
+      disabledPlugins: config?.disabledPlugins ?? [],
+      ...(config?.syncPlugins === undefined ? {} : { syncPlugins: config.syncPlugins })
+    }
+    const peeked = this.service.peek(hostKey)
+    if (peeked.localPort === undefined || peeked.offloadToken === undefined || peeked.offloadToken === '') {
+      return { ...base, groups: [], reachable: false }
+    }
+    try {
+      const schemas = await createHttpTransport({ localPort: peeked.localPort, token: peeked.offloadToken }).list()
+      return { ...base, groups: groupToolsByPlugin(schemas, config), reachable: true }
+    } catch (error) {
+      this.rt.log.warn(hostKey, 'remote-server', `读取远端工具清单失败：${error instanceof Error ? error.message : String(error)}`)
+      return { ...base, groups: [], reachable: false }
+    }
   }
 
   /** 把工作区里填的配置补齐默认值（代理回落到插件配置）。 */
@@ -432,6 +508,39 @@ export type { ServerStatus }
 /** 供测试与网关使用的纯函数：把远程路径规范成 POSIX（绝不落到本地 fs）。 */
 export function posixRemotePath(input: string): string {
   return normalizeRemotePath(input)
+}
+
+/**
+ * 把远端工具清单按插件聚合（「插件」页的卡片数据）。
+ *
+ * 规则：
+ * - 未归因（无 `pluginName`）的工具统一归到 `UNKNOWN_PLUGIN` 组，**并且始终启用** ——
+ *   归因失败不能变成「工具消失」。
+ * - `installed` 目前恒为 true（能列出来就说明远端已装）；保留字段是为了以后能展示
+ *   「白名单里有但远端没装」的候选插件。
+ * - 组内工具名排序，组间按插件名排序，保证 UI 稳定。
+ */
+export function groupToolsByPlugin(
+  schemas: readonly RemoteToolSchema[],
+  config: RemoteServerConfig | undefined
+): RemotePluginGroup[] {
+  const disabled = disabledPluginSet(config)
+  const groups = new Map<string, string[]>()
+  for (const schema of schemas) {
+    const owner = schema.pluginName === undefined || schema.pluginName === '' ? UNKNOWN_PLUGIN : schema.pluginName
+    const list = groups.get(owner)
+    if (list === undefined) groups.set(owner, [schema.name])
+    else list.push(schema.name)
+  }
+  return [...groups.entries()]
+    .map(([pluginName, tools]) => ({
+      pluginName,
+      tools: [...tools].sort(),
+      installed: true,
+      // 未归因组永远启用：否则一次归因失败就会让所有工具「消失」，用户无法自救。
+      enabled: pluginName === UNKNOWN_PLUGIN ? true : !disabled.has(pluginName)
+    }))
+    .sort((a, b) => a.pluginName.localeCompare(b.pluginName))
 }
 
 /** 本插件包根目录（打包后 lib/remote-server/host.js → 上两级）。 */
