@@ -1189,7 +1189,8 @@ export class WorkspaceGateway extends RemoteService {
         result: {
           status: toStatusView(svc)(result.status),
           ...(result.log === undefined ? {} : { log: result.log }),
-          ...(result.step === undefined ? {} : { step: result.step })
+          ...(result.step === undefined ? {} : { step: result.step }),
+          ...(result.plugins === undefined ? {} : { plugins: result.plugins })
         }
       }
     })

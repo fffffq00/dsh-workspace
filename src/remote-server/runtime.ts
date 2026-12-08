@@ -39,6 +39,11 @@ export const NODE_DIST_BASE = 'https://nodejs.org/dist/latest-v24.x'
  *
  * 顺序很重要：`node/bin` 与 `npm/bin` 必须排在 PATH 最前，
  * 这样 `npm install -g` 装出来的 `dsh` 也在隔离 prefix 里，而不是写进系统目录。
+ *
+ * `pnpm/bin` 也必须进 PATH：`dsh plugin add` 内部是调 pnpm 的（不是 node 的 require），
+ * 少了这一段就会在远端报 `spawn pnpm ENOENT` —— 而 pnpm 明明已经装在
+ * `$HOME/.dsh/dsh-workspace/pnpm/bin/pnpm` 了。`pnpm` 本身（不带 /bin）也一并前置，
+ * 兼容 pnpm 自己往 `PNPM_HOME` 根目录放 shim 的布局。
  */
 export function runtimeEnv(): string {
   return [
@@ -48,7 +53,7 @@ export function runtimeEnv(): string {
     `export NPM_CONFIG_UPDATE_NOTIFIER=false`,
     `export NPM_CONFIG_FUND=false`,
     `export PNPM_HOME="$DSHWS_RUNTIME_ROOT/pnpm"`,
-    `export PATH="$DSHWS_RUNTIME_ROOT/node/bin:$DSHWS_RUNTIME_ROOT/npm/bin:$DSHWS_RUNTIME_ROOT/pnpm:$PATH"`
+    `export PATH="$DSHWS_RUNTIME_ROOT/node/bin:$DSHWS_RUNTIME_ROOT/npm/bin:$DSHWS_RUNTIME_ROOT/pnpm/bin:$DSHWS_RUNTIME_ROOT/pnpm:$PATH"`
   ].join('; ')
 }
 
@@ -85,16 +90,26 @@ export function nodeDownloadUrl(arch: 'x64' | 'arm64', version: string): string 
   return `${NODE_DIST_BASE}/${nodeTarballName(arch, version)}`
 }
 
-/** 远端探针：隔离运行时是否已就绪（node + npm + pnpm 三者都在且可执行）。 */
+/**
+ * 远端探针：隔离运行时是否已就绪（node + npm + pnpm 三者都在且可执行）。
+ *
+ * 探针自己也注入 runtimeEnv 的 PATH 再校验 —— 只用 `-x "$p"` 判断文件存在是不够的：
+ * pnpm 的 shim 是个 `#!/usr/bin/env node` 脚本，`node` 不在 PATH 上时它照样存在但跑不起来。
+ * 这里直接用 PATH 跑一次 `pnpm --version`，和真正调 `dsh plugin add` 时的条件完全一致。
+ */
 export function runtimeProbeCommand(): string {
   return [
+    runtimeEnv(),
     `# DSHWS_RUNTIME_PROBE`,
-    `n="$HOME/.dsh/dsh-workspace/node/bin/node"`,
-    `m="$HOME/.dsh/dsh-workspace/node/bin/npm"`,
-    `p="$HOME/.dsh/dsh-workspace/pnpm/bin/pnpm"`,
+    `n="$DSHWS_RUNTIME_ROOT/node/bin/node"`,
+    `m="$DSHWS_RUNTIME_ROOT/npm/bin/npm"`,
+    `p="$DSHWS_RUNTIME_ROOT/pnpm/bin/pnpm"`,
     `if [ -x "$n" ]; then echo "NODE:$("$n" -v 2>/dev/null)"; else echo "NODE:missing"; fi`,
-    `if [ -x "$m" ]; then echo "NPM:ok"; else echo "NPM:missing"; fi`,
-    `if [ -x "$p" ]; then echo "PNPM:ok"; else echo "PNPM:missing"; fi`
+    `if [ -x "$m" ] && "$m" --version >/dev/null 2>&1; then echo "NPM:ok"; else echo "NPM:missing"; fi`,
+    // 走 PATH（而不是绝对路径）验证：这正是 dsh plugin add 调 pnpm 的方式。
+    `if command -v pnpm >/dev/null 2>&1 && pnpm --version >/dev/null 2>&1; then echo "PNPM:ok"; ` +
+      `elif [ -x "$p" ] && "$p" --version >/dev/null 2>&1; then echo "PNPM:ok"; ` +
+      `else echo "PNPM:missing"; fi`
   ].join('\n')
 }
 

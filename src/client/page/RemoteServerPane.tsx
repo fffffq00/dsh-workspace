@@ -90,7 +90,18 @@ export function RemoteServerPane(props: RemoteServerPaneProps) {
       setStatuses(result.statuses)
       props.onStatuses?.(result.statuses)
       if (action === 'logs') setLogs({ hostKey, text: result.result?.log ?? '' })
-      if (action === 'sync-plugins') props.notify(result.result?.step ?? t('rs.action.done'))
+      if (action === 'sync-plugins') {
+        // 逐个安装的意义就在这里：失败只影响单个包，所以要把失败的包名与原因摊开给用户看。
+        const report = result.result?.plugins
+        const failed = report?.failed ?? []
+        const detail =
+          failed.length === 0
+            ? (result.result?.step ?? t('rs.action.done'))
+            : `${result.result?.step ?? t('rs.action.done')}\n${failed
+                .map((item) => `✗ ${item.name}: ${item.reason.split('\n').pop() ?? ''}`)
+                .join('\n')}`
+        props.notify(detail)
+      }
       if (action === 'restart' || action === 'ensure') props.notify(t('rs.action.done'))
     } catch (error) {
       props.onError(error)

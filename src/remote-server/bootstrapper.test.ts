@@ -29,14 +29,14 @@ import {
 } from './state.js'
 import { RemoteServerBootstrapper, BootstrapError } from './bootstrapper.js'
 import type { RemoteShell, ShellResult } from './shell.js'
-import { createPluginSyncSource, collectPluginPackages, SELF_PACKAGE } from './plugin-sync.js'
+import { createPluginSyncSource, collectPluginPackages, collectPluginSpecs, SELF_PACKAGE } from './plugin-sync.js'
 
 /** 脚本化的远端 shell：按顺序匹配命令，未命中返回空成功。 */
 class FakeShell implements RemoteShell {
   readonly commands: string[] = []
-  private readonly rules: Array<{ match: RegExp; result: Partial<ShellResult> }> = []
+  private readonly rules: Array<{ match: RegExp; result: Partial<ShellResult> | (() => Partial<ShellResult>) }> = []
 
-  on(match: RegExp, result: Partial<ShellResult>): this {
+  on(match: RegExp, result: Partial<ShellResult> | (() => Partial<ShellResult>)): this {
     this.rules.push({ match, result })
     return this
   }
@@ -51,7 +51,7 @@ class FakeShell implements RemoteShell {
           code: 0,
           timedOut: false,
           truncated: false,
-          ...rule.result
+          ...(typeof rule.result === 'function' ? rule.result() : rule.result)
         }
       }
     }
@@ -511,6 +511,103 @@ describe('引导器', () => {
     expect(shell.ran(/rm -rf .*remote-server\.lock\.d/)).toBe(true)
   })
 
+  it('逐个安装插件：一个 404 不影响其余，成功数与失败原因都记录', async () => {
+    const shell = new FakeShell()
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
+      .on(/--version/, { stdout: '0.2.2' })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/pgrep -f/, { stdout: '42' })
+      .on(/setsid nohup/, { stdout: '42' })
+      // 只有 bad 包在 registry 上不存在
+      .on(/add 'bad-plugin@\^9\.0\.0'/, { code: 1, stderr: 'ERR_PNPM_FETCH_404  bad-plugin is not in the npm registry' })
+      .on(/add 'good-plugin@github:o\/r'/, { stdout: 'added' })
+      .on(/add 'other-plugin@\^1\.0\.0'/, { stdout: 'added' })
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: { ...baseConfig, autoSyncPlugins: true },
+      shell,
+      sleep: async () => undefined,
+      pluginSync: {
+        async packages() {
+          return ['bad-plugin', 'good-plugin', 'other-plugin']
+        },
+        async specs() {
+          return [
+            { name: 'bad-plugin', target: 'bad-plugin@^9.0.0', local: false },
+            { name: 'good-plugin', target: 'good-plugin@github:o/r', local: false },
+            { name: 'other-plugin', target: 'other-plugin@^1.0.0', local: false },
+            { name: 'local-plugin', target: 'local-plugin@link:E:/x', local: true }
+          ]
+        },
+        async files() {
+          return []
+        }
+      }
+    })
+    const result = await bootstrapper.ensure()
+    // 逐条命令：不能拼成一条 pnpm add
+    const adds = shell.commands.filter((c) => /plugin --profile web add/.test(c))
+    expect(adds).toHaveLength(3)
+    expect(adds.some((c) => c.includes('bad-plugin') && c.includes('good-plugin'))).toBe(false)
+    // 原始 spec 完整透传（github: 不能被剥成裸包名）
+    expect(adds.some((c) => c.includes("'good-plugin@github:o/r'"))).toBe(true)
+    expect(result.plugins).toMatchObject({
+      installed: ['good-plugin', 'other-plugin'],
+      skipped: ['local-plugin']
+    })
+    expect(result.plugins?.failed).toHaveLength(1)
+    expect(result.plugins?.failed[0]?.name).toBe('bad-plugin')
+    expect(result.plugins?.failed[0]?.reason).toContain('404')
+  })
+
+  it('插件同步后若远端实例在跑，自动重启使其加载新插件', async () => {
+    const state = { pid: 5, port: 23456, token: 't', startedAt: 'x', hostKey: 'root@h:22' }
+    // 前两次读状态文件还能读到（探测存活 + stop 取 pid），stop 之后就没了 —— 于是必须重新拉起。
+    let reads = 0
+    const shell = new FakeShell()
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: RUNTIME_OK })
+      .on(/--version/, { stdout: '0.2.2' })
+      .on(/cat .*remote-server\.json/, () => {
+        reads += 1
+        return reads <= 2 ? { stdout: serializeState(state) } : { code: 1 }
+      })
+      .on(/kill -0 5/, { stdout: 'S\nnode dsh web' })
+      .on(/\/dev\/tcp/, { stdout: 'OPEN' })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/pgrep -f/, { stdout: '42' })
+      .on(/setsid nohup/, { stdout: '42' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/add 'good-plugin@\^1\.0\.0'/, { stdout: 'added' })
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: { ...baseConfig, autoSyncPlugins: true },
+      shell,
+      sleep: async () => undefined,
+      // 用户点「立即同步插件」时服务层就是带 skipReuse 调用的：远端实例活着也要走同步。
+      skipReuse: true,
+      pluginSync: {
+        async packages() {
+          return ['good-plugin']
+        },
+        async specs() {
+          return [{ name: 'good-plugin', target: 'good-plugin@^1.0.0', local: false }]
+        },
+        async files() {
+          return []
+        }
+      }
+    })
+    await bootstrapper.ensure()
+    // 先停（kill 进程组）再重新拉起
+    expect(shell.ran(/kill -TERM -- -5/)).toBe(true)
+    expect(shell.ran(/setsid nohup/)).toBe(true)
+  })
+
   it('已有健康实例时走快路径：跳过安装与加锁，直接复用', async () => {
     const state = { pid: 5, port: 23456, token: 't', startedAt: 'x', hostKey: 'root@h:22' }
     const shell = new FakeShell()
@@ -576,17 +673,39 @@ describe('插件清单同步', () => {
       'dsh-code-index': '^0.14.1',
       'dsh-code-graph-plugin': 'github:hoyyang/dsh-code-graph',
       '@deepseek-ai/dsh-base': '0.2.0',
+      '@scope/private-plugin': 'git+https://git.example.com/private-plugin.git',
       'local-only': 'link:C:/work/local-only'
     },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', 'dsh-code-index'] } }
   }
 
   it('排除自身、内置 bundle 与 link:/file: 本地路径，去重排序', () => {
-    expect(collectPluginPackages(profile)).toEqual(['dsh-code-graph-plugin', 'dsh-code-index'])
+    expect(collectPluginPackages(profile)).toEqual([
+      '@scope/private-plugin',
+      'dsh-code-graph-plugin',
+      'dsh-code-index'
+    ])
+  })
+
+  it('安装目标保留完整 spec（scoped 名 + github: / git+https: 不丢）', () => {
+    const specs = collectPluginSpecs(profile)
+    const byName = new Map(specs.map((entry) => [entry.name, entry]))
+    // scoped 包名不能被剥掉 @scope/
+    expect(byName.get('@scope/private-plugin')?.target).toBe(
+      '@scope/private-plugin@git+https://git.example.com/private-plugin.git'
+    )
+    expect(byName.get('dsh-code-graph-plugin')?.target).toBe(
+      'dsh-code-graph-plugin@github:hoyyang/dsh-code-graph'
+    )
+    expect(byName.get('dsh-code-index')?.target).toBe('dsh-code-index@^0.14.1')
+    // 指向本机盘符的标成 local，由引导器跳过并提示
+    expect(byName.get('local-only')?.local).toBe(true)
+    expect(collectPluginPackages(profile)).not.toContain('local-only')
   })
 
   it('profile 缺失时返回空表（远端引导继续，不阻断）', () => {
     expect(collectPluginPackages(undefined)).toEqual([])
+    expect(collectPluginSpecs(undefined)).toEqual([])
   })
 
   it('PluginSyncSource 从磁盘读取（临时目录）', async () => {
@@ -602,7 +721,14 @@ describe('插件清单同步', () => {
         'utf8'
       )
       const source = createPluginSyncSource({ profileDir: dir })
-      expect(await source.packages()).toEqual(['dsh-code-graph-plugin', 'dsh-code-index'])
+      expect(await source.packages()).toEqual([
+        '@scope/private-plugin',
+        'dsh-code-graph-plugin',
+        'dsh-code-index'
+      ])
+      // specs 带上原始 spec，供引导器逐包安装
+      const specs = await source.specs?.()
+      expect(specs?.find((entry) => entry.name === 'dsh-code-index')?.target).toBe('dsh-code-index@^0.14.1')
       const files = await source.files()
       expect(files).toHaveLength(1)
       expect(files[0]?.path).toContain('$HOME/.dsh/profiles/web/cordis.yml')

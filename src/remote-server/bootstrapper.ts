@@ -68,6 +68,8 @@ export interface BootstrapResult {
   reused: boolean
   /** 本次执行的关键步骤（前端「查看日志」之外的过程反馈）。 */
   steps: string[]
+  /** 本次插件同步结果（未开启同步时为 undefined）。 */
+  plugins?: PluginSyncReport
 }
 
 /** 引导失败：带可读原因与远端日志尾部。 */
@@ -104,18 +106,47 @@ export interface BootstrapOptions {
   installWorkspace?: (step: (text: string, stage?: BootstrapStage) => void) => Promise<void>
   /** 生成 offload token（默认随机）。 */
   randomToken?: () => string
+  /**
+   * 跳过「已有健康实例就直接复用」的快路径。
+   *
+   * 用户点「立即同步插件」时必须置 true：否则远端 server 明明活着，ensure() 会在
+   * 第一行就复用返回，插件同步整段被跳过 —— 用户看到「已同步」但远端什么都没变。
+   */
+  skipReuse?: boolean
   /** 时钟（测试用）。 */
   now?: () => number
   /** 睡眠（测试用，避免真实等待）。 */
   sleep?: (ms: number) => Promise<void>
 }
 
+/** 一个待安装的插件目标（`target` 形如 `pkg@^1.2.3` / `pkg@github:o/r`）。 */
+export interface PluginInstallSpec {
+  /** 包名（含 `@scope/` 前缀）。 */
+  name: string
+  /** 传给 `dsh plugin add` 的完整参数。 */
+  target: string
+  /** true = 指向本机盘符的本地路径，远端装不了，跳过。 */
+  local: boolean
+}
+
 /** 插件同步来源：由宿主侧（node:fs）实现，引导器只消费结果。 */
 export interface PluginSyncSource {
-  /** 要装到远端的包名（已排除 dsh-workspace 自身与内置 bundle）。 */
+  /** 要装到远端的包名（已排除 dsh-workspace 自身、内置 bundle 与本机路径）。 */
   packages(): Promise<string[]>
+  /** 带 spec 的安装目标（优先于 packages；缺省时回落到 packages）。 */
+  specs?(): Promise<PluginInstallSpec[]>
   /** 要同步到远端的配置文件（已过滤 Windows 路径）。 */
   files(): Promise<Array<{ path: string; content: string }>>
+}
+
+/** 一次插件同步的结果（前端据此展示「成功 N 个 / 失败 M 个」与原因）。 */
+export interface PluginSyncReport {
+  /** 实际安装成功的包名。 */
+  installed: string[]
+  /** 失败的包名 → 失败原因（最后几行输出）。 */
+  failed: Array<{ name: string; reason: string }>
+  /** 因指向本机盘符而跳过的包名。 */
+  skipped: string[]
 }
 
 const DEFAULT_LAUNCH_TIMEOUT_MS = 30_000
@@ -160,8 +191,11 @@ export class RemoteServerBootstrapper {
     // 快路径：同一台主机上已经有健康的远端 dsh 时，安装阶段全部跳过，直接给端口与 token。
     // 这是「单主机多工作区复用」的常见情形（第二个工作区、休眠唤醒后重进），
     // 每次都跑 node 探测 + 插件同步纯属浪费，进度条也会莫名其妙地来回跳。
-    const reused = await this.tryReuse(step)
-    if (reused !== undefined) return { ...reused, steps }
+    // 显式同步插件（skipReuse）时不能走这条快路径，否则同步会被整个跳过。
+    if (this.options.skipReuse !== true) {
+      const reused = await this.tryReuse(step)
+      if (reused !== undefined) return { ...reused, steps }
+    }
 
     await this.ensureRuntime(step)
     await this.ensureDsh(step)
@@ -176,12 +210,14 @@ export class RemoteServerBootstrapper {
         step(`远端安装 dsh-workspace 失败（tool-offload 端点将不可用）：${error instanceof Error ? error.message : String(error)}`, 'install-workspace')
       }
     }
+    let plugins: PluginSyncReport | undefined
     if (config.autoSyncPlugins === true && this.options.pluginSync !== undefined) {
       this.stage = 'sync-plugins'
       step('准备同步本地插件清单…', 'sync-plugins')
-      await this.syncPlugins(step)
+      plugins = await this.syncPlugins(step)
     }
-    return await this.withLock(async () => await this.reuseOrLaunch(step, steps))
+    const launched = await this.withLock(async () => await this.reuseOrLaunch(step, steps))
+    return plugins === undefined ? launched : { ...launched, plugins }
   }
 
   /**
@@ -341,30 +377,71 @@ export class RemoteServerBootstrapper {
 
   // ---------------------------------------------------------------- 插件同步
 
-  private async syncPlugins(step: (text: string, stage?: BootstrapStage) => void): Promise<void> {
+  /**
+   * 同步插件到远端。
+   *
+   * 关键决策：**逐个安装**。
+   * `dsh plugin add a b c` 是一条 pnpm 事务，其中任何一个包在 registry / git 上解析失败，
+   * 整条命令就失败，其余本来正常的插件一个都装不上。而 profile 里经常混着
+   * 「未发布到 npm 的 git 插件」和「内部私有包」，一次性安装几乎必然全灭。
+   * 逐个装可以把失败隔离到单个包，并把每个包的原因分别报给前端。
+   */
+  private async syncPlugins(step: (text: string, stage?: BootstrapStage) => void): Promise<PluginSyncReport> {
+    const report: PluginSyncReport = { installed: [], failed: [], skipped: [] }
     const source = this.options.pluginSync
-    if (source === undefined) return
-    let packages: string[]
+    if (source === undefined) return report
+    let specs: PluginInstallSpec[]
     try {
-      packages = await source.packages()
+      specs = (await source.specs?.()) ?? (await source.packages()).map((name) => ({ name, target: name, local: false }))
     } catch (error) {
       step(`读取本地插件清单失败，跳过同步：${error instanceof Error ? error.message : String(error)}`)
-      return
+      return report
     }
-    if (packages.length > 0) {
-      // 一次性安装，避免每条命令都起一个 pnpm；失败不阻断（缺插件只影响对应功能）。
-      const list = packages.map(shQuote).join(' ')
-      step(`同步 ${packages.length} 个插件到远端：${packages.join(', ')}`, 'sync-plugins')
+    const installable = specs.filter((entry) => !entry.local)
+    for (const entry of specs) {
+      if (entry.local) report.skipped.push(entry.name)
+    }
+    if (report.skipped.length > 0) {
+      // 明确告诉用户跳过了什么、为什么 —— 静默丢弃会让人以为同步成功了。
+      step(`跳过本机路径插件（远端 Linux 无法安装）：${report.skipped.join(', ')}`, 'sync-plugins')
+    }
+    if (installable.length === 0) {
+      await this.syncProfileFiles(step)
+      return report
+    }
+    step(`同步 ${installable.length} 个插件到远端（逐个安装，失败不互相影响）`, 'sync-plugins')
+    for (const [index, entry] of installable.entries()) {
+      step(`(${index + 1}/${installable.length}) 正在安装 ${entry.target}`, 'sync-plugins')
       const result = await this.options.shell.run(
-        withPath(withRuntime(withProxy(`${this.dshBin()} plugin --profile web add ${list}`, this.options.config.proxy))),
+        withPath(withRuntime(withProxy(`${this.dshBin()} plugin --profile web add ${shQuote(entry.target)}`, this.options.config.proxy))),
         { timeoutMs: INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
       )
-      if (!ok(result)) {
-        step(`插件同步未全部成功（可稍后手动重试）：${tailLines(result.stderr || result.stdout, 5)}`)
+      if (ok(result)) {
+        report.installed.push(entry.name)
       } else {
-        step('插件同步完成', 'sync-plugins')
+        const reason = tailLines(result.stderr || result.stdout, 5) || '（无输出）'
+        report.failed.push({ name: entry.name, reason })
+        step(`插件 ${entry.name} 安装失败（继续安装其余插件）：${reason.split('\n').pop() ?? ''}`, 'sync-plugins')
       }
     }
+    step(
+      report.failed.length === 0
+        ? `插件同步完成（${report.installed.length} 个）`
+        : `插件同步完成：成功 ${report.installed.length} 个，失败 ${report.failed.length} 个`,
+      'sync-plugins'
+    )
+    await this.syncProfileFiles(step)
+    // 新插件只有重启后才加载。已有一个健康实例时先停掉，让后面的 reuseOrLaunch 重新拉起。
+    if (report.installed.length > 0 && (await this.hasLiveServer())) {
+      step('重启远端 dsh 以加载新插件…', 'launch')
+      await this.stop()
+    }
+    return report
+  }
+
+  private async syncProfileFiles(step: (text: string, stage?: BootstrapStage) => void): Promise<void> {
+    const source = this.options.pluginSync
+    if (source === undefined) return
     try {
       for (const file of await source.files()) {
         const written = await this.options.shell.run(writeFileCommand(file.path, file.content), { timeoutMs: 20_000 })
@@ -373,6 +450,13 @@ export class RemoteServerBootstrapper {
     } catch (error) {
       step(`同步配置失败（已跳过）：${error instanceof Error ? error.message : String(error)}`)
     }
+  }
+
+  /** 远端是否已经有一个存活（且端口可连）的实例。 */
+  private async hasLiveServer(): Promise<boolean> {
+    const state = await this.readState()
+    if (state === undefined) return false
+    return (await this.processAlive(state.pid)) && (await this.healthy(state))
   }
 
   // ---------------------------------------------------------------- 锁

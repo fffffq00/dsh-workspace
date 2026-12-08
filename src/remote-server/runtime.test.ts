@@ -55,10 +55,34 @@ describe('隔离运行时', () => {
     expect(env).not.toContain('.profile')
   })
 
+  it('PATH 必须包含 pnpm/bin —— 否则 dsh plugin add 会 spawn pnpm ENOENT', () => {
+    const env = runtimeEnv()
+    // pnpm 实际装在 PNPM_HOME/bin/pnpm；dsh 内部是 spawn('pnpm')，只认 PATH。
+    expect(env).toContain('$DSHWS_RUNTIME_ROOT/pnpm/bin')
+    // PNPM_HOME 根目录也前置，兼容 pnpm 自己往根目录放 shim 的布局。
+    expect(env).toContain('$DSHWS_RUNTIME_ROOT/pnpm:')
+    const pathPart = /PATH="([^"]+)"/.exec(env)?.[1] ?? ''
+    const segments = pathPart.split(':')
+    expect(segments).toContain('$DSHWS_RUNTIME_ROOT/pnpm/bin')
+    expect(segments).toContain('$DSHWS_RUNTIME_ROOT/pnpm')
+    // node/bin 仍然是第一个（隔离运行时优先于一切系统目录）
+    expect(segments[0]).toBe('$DSHWS_RUNTIME_ROOT/node/bin')
+  })
+
+  it('探针注入 runtimeEnv 的 PATH 后再校验 pnpm --version', () => {
+    const probe = runtimeProbeCommand()
+    // 探针自己也要带 PATH：否则「文件存在但跑不起来」会被误判为就绪
+    expect(probe).toContain('$DSHWS_RUNTIME_ROOT/pnpm/bin')
+    expect(probe).toContain('pnpm --version')
+    expect(probe).toContain('command -v pnpm')
+  })
+
   it('探针只认隔离路径，绝不探测系统 node', () => {
     const probe = runtimeProbeCommand()
-    expect(probe).toContain('$HOME/.dsh/dsh-workspace/node/bin/node')
-    expect(probe).toContain('$HOME/.dsh/dsh-workspace/pnpm/bin/pnpm')
+    // 探针里所有路径都由 DSHWS_RUNTIME_ROOT 展开（同一个 $HOME/.dsh/dsh-workspace 前缀）
+    expect(probe).toContain('$DSHWS_RUNTIME_ROOT/node/bin/node')
+    expect(probe).toContain('$DSHWS_RUNTIME_ROOT/pnpm/bin/pnpm')
+    expect(probe).toContain('export DSHWS_RUNTIME_ROOT="$HOME/.dsh/dsh-workspace"')
     // 不能出现裸 node / which node 这种依赖 PATH 的探测
     expect(probe).not.toMatch(/(^|\s)node -v/)
     expect(probe).not.toContain('which node')

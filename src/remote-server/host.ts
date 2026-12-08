@@ -13,6 +13,7 @@ import type { WorkspaceRuntime } from '../runtime.js'
 import { createSshShell, ok, readFileCommand, type RemoteShell } from './shell.js'
 import { dialerFromConnection, type TunnelDialer } from './tunnel-manager.js'
 import { RemoteServerService, type ServerStatus } from './service.js'
+import type { PluginSyncReport } from './bootstrapper.js'
 import { hostKeyOf, type RemoteServerConfig } from './config.js'
 import { collectPluginPackages, createPluginSyncSource, readWebProfile, SELF_PACKAGE } from './plugin-sync.js'
 import { portProbeCommand } from './shell.js'
@@ -222,6 +223,7 @@ export class RemoteServerHost {
     status: ServerStatus
     log?: string
     step?: string
+    plugins?: PluginSyncReport
   }> {
     const bindings = this.bindingsFor(hostKey)
     const first = bindings[0]
@@ -247,8 +249,10 @@ export class RemoteServerHost {
       }
       case 'sync-plugins': {
         const result = await this.service.syncPlugins(hostId, hostKey, config)
+        // 同步可能重启了远端进程：重新读一次状态，并把新端口写回绑定。
         const status = this.service.status(hostKey) ?? this.syntheticStatus(hostKey, hostId, config)
-        return { status, step: result.step }
+        this.rememberPorts(hostKey, status)
+        return { status, step: result.step, ...(result.plugins === undefined ? {} : { plugins: result.plugins }) }
       }
       case 'disconnect':
       default: {

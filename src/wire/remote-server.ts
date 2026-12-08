@@ -61,12 +61,21 @@ export interface RemoteServerStatusView {
 /** 运维动作。 */
 export type RemoteServerAction = 'ensure' | 'restart' | 'logs' | 'sync-plugins' | 'disconnect'
 
+/** 一次插件同步的结果（前端展示「成功 / 失败 / 跳过」明细）。 */
+export interface WirePluginSyncReport {
+  installed: string[]
+  failed: Array<{ name: string; reason: string }>
+  skipped: string[]
+}
+
 export interface RemoteServerActionResult {
   status: RemoteServerStatusView
   /** logs 动作的日志正文。 */
   log?: string
   /** sync-plugins 的结果说明。 */
   step?: string
+  /** sync-plugins 的逐包结果。 */
+  plugins?: WirePluginSyncReport
 }
 
 /** 工作区视图里附带的 Server 摘要（侧边栏据此显示状态点与菜单）。 */

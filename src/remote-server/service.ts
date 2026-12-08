@@ -6,7 +6,13 @@
  * 一台主机（hostKey = user@host:port）只有一条记录：{ remotePort, localPort, token, 引导状态 }。
  * 同一主机的所有工作区共享它 —— 这就是「单主机多工作区复用」的落点。
  */
-import { BootstrapError, RemoteServerBootstrapper, type BootstrapResult, type PluginSyncSource } from './bootstrapper.js'
+import {
+  BootstrapError,
+  RemoteServerBootstrapper,
+  type BootstrapResult,
+  type PluginSyncReport,
+  type PluginSyncSource
+} from './bootstrapper.js'
 import { hostKeyOf, type RemoteServerConfig } from './config.js'
 import type { RemoteShell } from './shell.js'
 import { TunnelManager, type TunnelDialer, type TunnelPhase } from './tunnel-manager.js'
@@ -301,12 +307,13 @@ export class RemoteServerService {
     }
   }
 
-  private makeBootstrapper(entry: Entry): RemoteServerBootstrapper {
+  private makeBootstrapper(entry: Entry, extra: { skipReuse?: boolean } = {}): RemoteServerBootstrapper {
     const options: ConstructorParameters<typeof RemoteServerBootstrapper>[0] = {
       hostKey: entry.hostKey,
       config: entry.config,
       shell: this.deps.shellFor(entry.hostId),
       onProgress: (progress) => this.applyProgress(entry, progress),
+      ...(extra.skipReuse === true ? { skipReuse: true } : {}),
       ...(this.deps.installWorkspace === undefined
         ? {}
         : { installWorkspace: (step: (text: string) => void) => this.deps.installWorkspace?.(entry.hostId, step) ?? Promise.resolve() }),
@@ -364,16 +371,35 @@ export class RemoteServerService {
     return await this.makeBootstrapper(entry).logs(lines)
   }
 
-  /** 立即同步插件（不重启 server）。 */
-  async syncPlugins(hostId: string, hostKey: string, config: RemoteServerConfig): Promise<{ ok: boolean; step: string }> {
+  /** 立即同步插件（同步完成后若远端进程在跑会自动重启使其生效）。 */
+  async syncPlugins(
+    hostId: string,
+    hostKey: string,
+    config: RemoteServerConfig
+  ): Promise<{ ok: boolean; step: string; plugins?: PluginSyncReport }> {
     const entry = this.entryOf(hostId, hostKey, config)
     const source = this.deps.pluginSyncFor?.(hostId)
     if (source === undefined) return { ok: false, step: '未配置插件同步来源' }
-    const bootstrapper = this.makeBootstrapper({ ...entry, config: { ...config, autoSyncPlugins: true } })
+    // skipReuse：用户显式点了「立即同步插件」，不能因为远端实例健康就整段跳过同步。
+    const bootstrapper = this.makeBootstrapper({ ...entry, config: { ...config, autoSyncPlugins: true } }, { skipReuse: true })
     try {
-      const packages = await source.packages()
       const result = await bootstrapper.ensure()
-      return { ok: true, step: `已同步 ${packages.length} 个插件（远端端口 ${result.remotePort}）` }
+      const report = result.plugins
+      const failed = report?.failed.length ?? 0
+      const installed = report?.installed.length ?? 0
+      const skipped = report?.skipped.length ?? 0
+      const parts = [`成功 ${installed} 个`]
+      if (failed > 0) parts.push(`失败 ${failed} 个（${report?.failed.map((item) => item.name).join(', ') ?? ''}）`)
+      if (skipped > 0) parts.push(`跳过本机路径 ${skipped} 个`)
+      // 同步完成后把远端端口 / token 同步回 entry，避免下一次 ensure 重复引导。
+      entry.remotePort = result.remotePort
+      entry.token = result.token
+      entry.offloadToken = result.offloadToken ?? entry.offloadToken
+      return {
+        ok: failed === 0,
+        step: `插件同步完成：${parts.join('，')}（远端端口 ${result.remotePort}）`,
+        ...(report === undefined ? {} : { plugins: report })
+      }
     } catch (error) {
       return { ok: false, step: error instanceof Error ? error.message : String(error) }
     }
