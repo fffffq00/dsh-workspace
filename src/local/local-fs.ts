@@ -14,7 +14,7 @@
  * - Windows 下拒绝 UNC 与设备路径，路径比较不区分大小写
  */
 import { randomBytes } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
+import { createReadStream, createWriteStream, rmSync } from 'node:fs'
 import { cp, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
@@ -193,6 +193,20 @@ function typeOfStats(s: { isDirectory(): boolean; isFile(): boolean; isSymbolicL
   if (s.isDirectory()) return 'dir'
   if (s.isFile()) return 'file'
   return 'other'
+}
+
+/**
+ * Windows 目录联接（junction）在 lstat 里报 isDirectory()=true、isSymbolicLink()=false，
+ * 递归遍历会走进目标目录 —— 删「工作区里的一个链接」就会连带删掉工作区外的真实文件。
+ * 只能从父目录的 readdir({withFileTypes}) 拿 Dirent 判断（那里 isSymbolicLink() 为 true）；
+ * lstat / readlink / realpath 对联接都按普通目录处理，不可用。
+ */
+async function isDirLink(p: string): Promise<boolean> {
+  if (process.platform !== 'win32') return false
+  const parent = path.dirname(p)
+  if (parent === p) return false
+  const entries = await readdir(parent, { withFileTypes: true })
+  return entries.find((d) => d.name === path.basename(p))?.isSymbolicLink() === true
 }
 
 function isNotFound(error: unknown): boolean {
@@ -431,7 +445,12 @@ export class LocalFs {
     const walk = async (q: string): Promise<void> => {
       if (result.files + result.dirs >= REMOVE_LIMIT) throw new Error(`待删除条目超过 ${REMOVE_LIMIT} 个，已中止。`)
       const s = await lstat(q)
-      if (s.isDirectory()) {
+      const link = s.isSymbolicLink() || (await isDirLink(q))
+      // 链接（含 Windows 目录联接）只删链接本身：rmSync 对重解析点不会跟随，rm 会报 EISDIR。
+      if (link) {
+        rmSync(q, { recursive: true, force: true })
+        result.files += 1
+      } else if (s.isDirectory()) {
         for (const child of await readdir(q)) await walk(path.join(q, child))
         await rmdir(q)
         result.dirs += 1

@@ -13,6 +13,7 @@ import { AutoUnlockStore, dpapiProtector, fileProtector } from './auto-unlock.js
 import { createRuntime, DEFAULT_CONFIG } from '../runtime.js'
 import { WorkspaceGateway } from '../gateway.js'
 import { autoUnlockFile } from '../paths.js'
+import { canCaptureChildOutput, SANDBOX_SKIP_REASON } from '../testing/spawn.js'
 
 let sandbox: string
 beforeEach(() => {
@@ -24,7 +25,8 @@ afterEach(() => {
   rmSync(sandbox, { recursive: true, force: true })
 })
 
-describe.runIf(process.platform === 'win32')('Windows DPAPI（真实调用）', () => {
+// DPAPI 要调 powershell.exe 并读回它的输出：沙箱里 spawn 直接 EPERM，跳过而不是报错。
+describe.runIf(process.platform === 'win32' && canCaptureChildOutput())(`Windows DPAPI（真实调用）${canCaptureChildOutput() ? '' : SANDBOX_SKIP_REASON}`, () => {
   it('加密后能解回原文；密文里不含原文', async () => {
     const key = randomBytes(32)
     const sealed = await dpapiProtector.protect(key)

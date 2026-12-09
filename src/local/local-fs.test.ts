@@ -12,6 +12,7 @@ import path from 'node:path'
 import { ConnectionLog } from '../log/connection-log.js'
 import { LocalFs, fromLocalPosix, isInside, toLocalPosix } from './local-fs.js'
 import { LocalGit } from './local-git.js'
+import { canCaptureChildOutput } from '../testing/spawn.js'
 
 function workspace(): { root: string; fs: LocalFs; id: string; lp: (rel?: string) => string } {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'dshws-local-')))
@@ -98,7 +99,7 @@ try {
   hasGit = false
 }
 
-describe.skipIf(!hasGit)('LocalGit', () => {
+describe.skipIf(!hasGit || !canCaptureChildOutput())('LocalGit', () => {
   it('状态、暂存、提交、当前分支信息', async () => {
     const { root } = workspace()
     const g = (...args: string[]): string => execFileSync('git', args, { cwd: root, encoding: 'utf8' })
