@@ -20,7 +20,7 @@
  */
 import type { PluginManagerToggleLike, PluginRowLike } from './better-sidebar.js'
 import { isLocalOnlyPlugin } from './remote-server/plugin-catalog.js'
-import { collectPluginSpecs, readWebProfile, type PluginSpec } from './remote-server/plugin-sync.js'
+import { collectPluginSpecs, readWebProfile, SELF_PACKAGE, type PluginSpec } from './remote-server/plugin-sync.js'
 import type { LocalPluginRow, LocalPluginsView } from './wire/remote-server.js'
 
 /** 宿主行里本模块额外用到的展示元数据（LocalizedText：字符串或 { en, zh, ... }）。 */
@@ -166,6 +166,13 @@ export async function readLocalPlugins(
     const running = row !== undefined && row.enabled !== false
     const title = localized(row?.meta?.title)
     const description = localized(row?.meta?.description)
+    // 本插件自身**不能**被禁用：它提供 SSH 隧道、远端 Server 托管与工具归属补丁，
+    // 禁用后所有远程工作区立即失效，而且没有入口能再改回来（本页面由它提供）。
+    // 这里标成只读，让前端把开关置灰并给出原因，而不是让用户点了才发现不可用。
+    const readOnlyReason =
+      name === SELF_PACKAGE
+        ? '本插件提供远程工作区、SSH 隧道与远端插件管理，禁用后远程功能会立即失效，因此不允许在这里关闭。'
+        : row?.readOnlyReason
     out.push({
       entryId: row?.entryId ?? name,
       name,
@@ -173,7 +180,7 @@ export async function readLocalPlugins(
       ...(description === undefined ? {} : { description }),
       enabled,
       running,
-      ...(row?.readOnlyReason === undefined ? {} : { readOnlyReason: row.readOnlyReason }),
+      ...(readOnlyReason === undefined ? {} : { readOnlyReason }),
       sync: syncableSet.has(name) && !excluded.has(name),
       syncable: syncableSet.has(name),
       localOnly: isLocalOnlyPlugin(name)
@@ -209,6 +216,13 @@ export async function setLocalPluginEnabled(
     const byName = rows.find((item) => item.moduleName === entryId)
     if (byName === undefined) throw new LocalPluginError('插件列表已变化，请刷新后重试。')
     row = byName
+  }
+  // 本插件自身一律拒绝：前端已置灰，这里是绕过 UI 时的兜底。
+  // 一旦禁用，本页面本身也会随之失效，用户将失去所有恢复入口。
+  if (row.moduleName === SELF_PACKAGE || row.entryId === SELF_PACKAGE) {
+    throw new LocalPluginError(
+      '本插件提供远程工作区、SSH 隧道与远端插件管理，不能在这里禁用（禁用后远程功能会立即失效且无法从此处恢复）。'
+    )
   }
   if (row.readOnlyReason !== undefined) {
     throw new LocalPluginError(`宿主不允许在此修改该插件（${row.readOnlyReason}），请到宿主「插件」页手动处理。`)

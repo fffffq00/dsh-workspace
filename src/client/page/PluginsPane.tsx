@@ -324,16 +324,24 @@ export function PluginsPane(props: PluginsPaneProps) {
             {localRows.map((row) => {
               const title = textOf(row.title)
               const description = textOf(row.description)
+              // 本插件自身由宿主强制保护：整行置灰，只展示不可改，避免用户以为能关掉。
+              const locked = row.readOnlyReason !== undefined
               return (
-                <div key={row.entryId} className="dshws-plugins-item" data-disabled={!row.enabled}>
+                <div
+                  key={row.entryId}
+                  className="dshws-plugins-item"
+                  data-disabled={!row.enabled}
+                  data-locked={locked}
+                >
                   <div className="dshws-plugins-meta">
                     <div className="dshws-plugins-name">
                       {title ?? row.name}
                       {!row.enabled ? <span className="dshws-plugins-badge">{t('plugins.state.disabled')}</span> : null}
+                      {locked ? <span className="dshws-plugins-badge">{t('plugins.required')}</span> : null}
                     </div>
                     {description !== undefined ? <div className="dshws-plugins-desc">{description}</div> : null}
                     {title !== undefined && title !== row.name ? <div className="dshws-plugins-desc dshws-mono">{row.name}</div> : null}
-                    {row.readOnlyReason !== undefined ? <div className="dshws-plugins-desc">{t('plugins.localReadOnly')}</div> : null}
+                    {locked ? <div className="dshws-plugins-desc">{t('plugins.requiredHint')}</div> : null}
                   </div>
                   <div className="dshws-plugins-actions">
                     <label className="dshws-plugins-switch">
@@ -341,8 +349,8 @@ export function PluginsPane(props: PluginsPaneProps) {
                       <Switch
                         checked={row.enabled}
                         label={`${row.name} ${t('plugins.localEnable')}`}
-                        disabled={busy !== null || row.readOnlyReason !== undefined}
-                        {...(row.readOnlyReason === undefined ? {} : { title: t('plugins.localReadOnly') })}
+                        disabled={busy !== null || locked}
+                        {...(locked ? { title: t('plugins.requiredHint') } : {})}
                         onChange={(next) => void setEnabled(row, next)}
                       />
                     </label>

@@ -237,4 +237,37 @@ describe('setLocalPluginEnabled', () => {
     await expect(setLocalPluginEnabled(pm, 'dsh-code-index', true)).resolves.toEqual({ application: 'applied' })
     expect(calls).toEqual([['entry-dsh-code-index', true]])
   })
+
+  it('拒绝禁用本插件自身（绕过 UI 时的兜底，且不会真的调用宿主）', async () => {
+    const calls: string[] = []
+    const pm: PluginManagerToggleLike = {
+      listPlugins: async () => [row('@yh4922/dsh-workspace')],
+      setPluginEnabled: async (entryId) => {
+        calls.push(entryId)
+        return { application: 'applied' }
+      }
+    }
+    await expect(setLocalPluginEnabled(pm, 'entry-@yh4922/dsh-workspace', false)).rejects.toThrow(/不能在这里禁用/)
+    expect(calls).toEqual([])
+  })
+})
+
+describe('本插件自身的只读保护', () => {
+  it('列表里本插件带 readOnlyReason（前端据此置灰并显示「必需」）', async () => {
+    const dir = profile({ '@yh4922/dsh-workspace': 'file:/x', 'dsh-code-index': '^0.14.1' })
+    const view = await readLocalPlugins(manager([row('@yh4922/dsh-workspace'), row('dsh-code-index')]), [], { profileDir: dir })
+    const self = view.rows.find((item) => item.name === '@yh4922/dsh-workspace')
+    const other = view.rows.find((item) => item.name === 'dsh-code-index')
+    expect(self?.readOnlyReason).toContain('远程')
+    // 其它插件不受影响。
+    expect(other?.readOnlyReason).toBeUndefined()
+  })
+
+  it('本插件不在自动同步清单里（同步开关本就是灰的）', async () => {
+    const dir = profile({ '@yh4922/dsh-workspace': 'file:/x' })
+    const view = await readLocalPlugins(manager([row('@yh4922/dsh-workspace')]), [], { profileDir: dir })
+    const self = view.rows.find((item) => item.name === '@yh4922/dsh-workspace')
+    expect(self?.syncable).toBe(false)
+    expect(self?.sync).toBe(false)
+  })
 })

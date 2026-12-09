@@ -173,19 +173,11 @@ const zh: Record<string, string> = {
   'log.clear': '清空',
   'log.empty': '暂无日志',
   'log.refresh': '刷新',
-  'log.tab.local': '连接日志',
-  'log.tab.remote': '远端 Server 日志',
-  'log.remote.path': '日志文件',
-  'log.remote.state': '运行状态',
+  // 远端 Server 日志现只在「远端 Server」面板内查看，日志分区不再有页签。
   'log.remote.running': '运行中',
   'log.remote.stopped': '未运行',
   'log.remote.updated': '最后更新',
-  'log.remote.follow': '自动滚动到底部',
-  'log.remote.refreshing': '刷新中…',
-  'log.remote.loading': '正在读取远端日志…',
   'log.remote.empty': '远端日志为空：进程可能刚启动、还没输出，或者日志文件已被清理。',
-  'log.remote.pickHost': '先在上方选择一台主机，再看它的远端 Server 日志。',
-  'log.remote.paused': '已断开：暂停自动刷新',
 
   // 环境
   'ssh2.missing': 'ssh2 不可用，SSH 功能无法使用',
@@ -1008,19 +1000,11 @@ const en: Record<string, string> = {
   'log.clear': 'Clear',
   'log.empty': 'No entries',
   'log.refresh': 'Refresh',
-  'log.tab.local': 'Connection log',
-  'log.tab.remote': 'Remote server log',
-  'log.remote.path': 'File',
-  'log.remote.state': 'Status',
+  // The remote server log is now viewed inside the Remote Server panel only.
   'log.remote.running': 'Running',
   'log.remote.stopped': 'Stopped',
   'log.remote.updated': 'Last write',
-  'log.remote.follow': 'Follow tail',
-  'log.remote.refreshing': 'Refreshing…',
-  'log.remote.loading': 'Reading the remote log…',
   'log.remote.empty': 'The remote log is empty: the process may have just started, or the file was cleared.',
-  'log.remote.pickHost': 'Pick a host above to see its remote server log.',
-  'log.remote.paused': 'Disconnected: auto-refresh paused',
 
   'ssh2.missing': 'ssh2 is unavailable; SSH features are disabled',
 

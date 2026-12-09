@@ -1219,35 +1219,7 @@ export const CSS = `
 .dshws-log-detail { color: var(--dsw-alias-label-tertiary); margin-top: 2px; white-space: pre-wrap; }
 .dshws-log-empty { padding: 16px; text-align: center; color: var(--dsw-alias-label-tertiary); }
 
-/* 日志分区切换（连接日志 / 远端 Server 日志） */
-.dshws-log-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dsw-alias-bg-secondary); }
-.dshws-log-tab {
-  border: 0; background: transparent; cursor: pointer; padding: 4px 10px; border-radius: 6px;
-  font-size: 12px; color: var(--dsw-alias-label-secondary);
-}
-.dshws-log-tab[data-active='true'] {
-  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
-/* 远端 Server 日志：头部元信息一行，正文等宽、可滚、默认跟到底部 */
-.dshws-remote-log { display: flex; flex-direction: column; gap: 8px; }
-.dshws-remote-log-meta {
-  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-  font-size: 12px; color: var(--dsw-alias-label-secondary);
-}
-.dshws-remote-log-meta-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.dshws-remote-log-meta-key { color: var(--dsw-alias-label-tertiary); }
-.dshws-remote-log-meta-item [data-tone='ok'] { color: var(--dsw-alias-status-success, #2ea043); }
-.dshws-remote-log-meta-item [data-tone='error'] { color: var(--dsw-alias-status-error, #f85149); }
-.dshws-remote-log-meta-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
-.dshws-remote-log-follow { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
-.dshws-remote-log-body {
-  margin: 0; padding: 10px 12px; max-height: 360px; overflow: auto;
-  border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px;
-  background: var(--dsw-alias-bg-layer-1);
-  font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all;
-}
+/* 日志分区已合并为单一「连接日志」：页签与远端日志视图的样式一并移除。 */
 
 /* 表单：每个区段一张浅色卡片，区段标题带左侧强调条 */
 .dshws-form { display: flex; flex-direction: column; gap: 12px; }

@@ -225,6 +225,10 @@ export const REMOTE_SERVER_CSS = `
 }
 .dshws-plugins-item:first-child { border-top: none; }
 .dshws-plugins-item:hover { background: var(--dsw-alias-bg-layer-2, transparent); }
+/* 必需插件（本插件自身）：整行压暗 + 明确告知不可改，避免用户以为只是暂时禁用。 */
+.dshws-plugins-item[data-locked="true"] { opacity: 0.62; }
+.dshws-plugins-item[data-locked="true"]:hover { background: transparent; }
+.dshws-plugins-item[data-locked="true"] .dshws-plugins-switch { cursor: not-allowed; }
 /* 名称 / 描述吃掉全部剩余宽度并允许收缩：长包名只在自己这半边换行，绝不把开关挤出视口。 */
 .dshws-plugins-meta { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .dshws-plugins-name {

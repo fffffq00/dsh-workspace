@@ -202,6 +202,8 @@ export const REMOTE_SERVER_ZH: Record<string, string> = {
   'plugins.localEnabled': '已启用 {name}',
   'plugins.localDisabled': '已禁用 {name}',
   'plugins.localReadOnly': '该插件由宿主管理，不能在这里启用 / 禁用',
+  'plugins.required': '必需',
+  'plugins.requiredHint': '本插件提供远程工作区、SSH 隧道与远端插件管理，关闭后远程功能会立即失效，因此不提供开关。',
   'plugins.notSyncable': '内置 / 本机路径插件不参与远端同步',
   'plugins.localUnavailable': '宿主插件管理器不可用',
   'plugins.localUnavailableHint': '当前部署没有提供 pluginManager，请到宿主「插件」页管理本机插件。',
@@ -407,6 +409,9 @@ export const REMOTE_SERVER_EN: Record<string, string> = {
   'plugins.localEnabled': 'Enabled {name}',
   'plugins.localDisabled': 'Disabled {name}',
   'plugins.localReadOnly': 'Managed by the host; cannot be toggled here',
+  'plugins.required': 'Required',
+  'plugins.requiredHint':
+    'This plugin provides remote workspaces, the SSH tunnel and remote plugin management. Disabling it would break all remote features, so it has no toggle.',
   'plugins.notSyncable': 'Built-in and local-path plugins are not synced to remote hosts',
   'plugins.localUnavailable': 'Host plugin manager unavailable',
   'plugins.localUnavailableHint': 'This deployment does not expose pluginManager. Manage local plugins from the host Plugins page.'
