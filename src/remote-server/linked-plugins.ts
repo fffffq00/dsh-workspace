@@ -291,6 +291,36 @@ export async function readProfileText(shell: RemoteShell): Promise<string> {
   }
 }
 
+/**
+ * 读 profile 直到「稳定」——专门用于 pnpm 刚改完文件的场景。
+ *
+ * 为什么需要：pnpm 重写 `package.json` 不是原子替换，写完到文件系统可见有窗口期。
+ * 紧接着读会拿到**写入中间态**（甚至半截 JSON），据此判定「本插件被删了」就是误报。
+ * 实测踩过：远端依赖、bundles、软链接全都健康，却报「卸载时连带移除了
+ * @yh4922/dsh-workspace」，触发一次完全没必要的 10MB 重装。
+ *
+ * 策略：最多读 `attempts` 次，只要**有一次**读到「包名仍在 dependencies 且仍在 bundles」
+ * 就立即返回该快照；全部失败则返回最后一次结果，让调用方按真实情况报错。
+ */
+export async function readProfileSettled(
+  shell: RemoteShell,
+  packageName: string,
+  options: { attempts?: number; delayMs?: number } = {}
+): Promise<RemoteProfileSnapshot | undefined> {
+  const attempts = options.attempts ?? 4
+  const delayMs = options.delayMs ?? 300
+  let last: RemoteProfileSnapshot | undefined
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const snapshot = parseProfileSnapshot(await readProfileText(shell))
+    last = snapshot
+    if (snapshot !== undefined && snapshot.dependencies[packageName] !== undefined && snapshot.bundles.includes(packageName)) {
+      return snapshot
+    }
+    if (attempt < attempts - 1) await new Promise<void>((resolve) => setTimeout(resolve, delayMs))
+  }
+  return last
+}
+
 /** 探测远端一批路径是否存在（一次 node 调用，避免 N 次 SSH 往返）。 */
 export function probePathsCommand(paths: readonly string[]): string {
   const script = [

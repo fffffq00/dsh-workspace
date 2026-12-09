@@ -18,11 +18,13 @@ import {
   parseProfileSnapshot,
   pinToLinkedCommand,
   probePathsCommand,
+  readProfileSettled,
   removeLinkedDirCommand,
   removeRemoteFileCommand,
   repairDanglingCommand,
   specTargetPath
 } from './linked-plugins.js'
+import type { RemoteShell, ShellResult } from './shell.js'
 
 describe('linkedDirName', () => {
   it('scoped 包名转成可预测的目录名', () => {
@@ -171,6 +173,65 @@ describe('isHealthyInstall（三条同时满足才算健康）', () => {
     const snapshot = { dependencies: { [name]: oldSpec }, bundles: [name] }
     // 模拟「文件已不存在」：exists 恒 false
     expect(isHealthyInstall(snapshot, name, () => false)).toEqual({ healthy: false, reason: 'missing-target' })
+  })
+})
+
+describe('readProfileSettled（规避 pnpm 写入中间态）', () => {
+  const SELF = '@yh4922/dsh-workspace'
+  const SELF_LINK = 'link:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace'
+
+  const profile = (deps: Record<string, string>, bundles: string[]): string =>
+    JSON.stringify({ dependencies: deps, dsh: { profile: { bundles } } })
+  const healthy = profile({ [SELF]: SELF_LINK }, [SELF])
+  const broken = profile({}, [])
+
+  function shellReturning(sequence: string[]): { shell: RemoteShell; reads: () => number } {
+    let index = 0
+    const shell: RemoteShell = {
+      async run(): Promise<ShellResult> {
+        const body = sequence[Math.min(index, sequence.length - 1)] ?? ''
+        index += 1
+        return { stdout: body, stderr: '', code: 0, timedOut: false, truncated: false }
+      }
+    }
+    return { shell, reads: () => index }
+  }
+
+  it('第一次就读到健康状态 → 立即返回，不重试', async () => {
+    const { shell, reads } = shellReturning([healthy])
+    const snapshot = await readProfileSettled(shell, SELF)
+    expect(snapshot?.dependencies[SELF]).toBe(SELF_LINK)
+    expect(reads()).toBe(1)
+  })
+
+  it('【关键】先读到中间态、后读到健康 → 判定为正常，不误报', async () => {
+    const { shell, reads } = shellReturning([broken, broken, healthy])
+    const snapshot = await readProfileSettled(shell, SELF, { delayMs: 1 })
+    expect(snapshot?.dependencies[SELF]).toBe(SELF_LINK)
+    expect(snapshot?.bundles).toContain(SELF)
+    expect(reads()).toBe(3)
+  })
+
+  it('始终读不到 → 返回最后一次结果（让调用方按真实情况报错）', async () => {
+    const { shell, reads } = shellReturning([broken])
+    const snapshot = await readProfileSettled(shell, SELF, { attempts: 3, delayMs: 1 })
+    expect(snapshot?.dependencies[SELF]).toBeUndefined()
+    expect(reads()).toBe(3)
+  })
+
+  it('只有 bundles 缺、dependencies 在 → 仍视为不健康（会重试）', async () => {
+    const noBundle = profile({ [SELF]: SELF_LINK }, [])
+    const { shell, reads } = shellReturning([noBundle, healthy])
+    const snapshot = await readProfileSettled(shell, SELF, { delayMs: 1 })
+    expect(snapshot?.bundles).toContain(SELF)
+    expect(reads()).toBe(2)
+  })
+
+  it('半截 JSON（写入中）不会崩，按未就绪处理', async () => {
+    const { shell, reads } = shellReturning(['{"dependencies":{"@yh4922', healthy])
+    const snapshot = await readProfileSettled(shell, SELF, { delayMs: 1 })
+    expect(snapshot?.dependencies[SELF]).toBe(SELF_LINK)
+    expect(reads()).toBe(2)
   })
 })
 
