@@ -13,7 +13,12 @@ src/client/terminal/xterm-css.generated.ts
 .docs/
 .preview/
 .tasks/
-scripts/
+
+# 例外：代码结构总览是给新会话/新人的架构速查，需要随代码一起版本化。
+# 注意必须先排除目录再写例外，否则 Git 不会进入被排除的目录去找它。
+!.docs/
+.docs/*
+!.docs/代码结构.md
 
 # 系统 / 编辑器
 .DS_Store
@@ -21,3 +26,8 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+
+# 代码索引 / 代码图插件的本地缓存（dsh-code-index、dsh-code-graph 等生成，可随时重建）
+.dsh-code-index/
+.codebase-memory/
+.codegraph/
