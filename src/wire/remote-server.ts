@@ -102,7 +102,7 @@ export interface RemoteWorkspaceServerView {
   submode: 'full-proxy' | 'tool-offload'
   /**
    * 规范化的 `user@host:port`（与 `remoteServer` 的 hostKey 同一取值）。
-   * 前端要用它发 `plugin-tools` / `sync-plugins-config`，所以随视图一起下发。
+   * 前端要用它发 `plugin-tools` / `remote-plugin-toggle`，所以随视图一起下发。
    */
   hostKey?: string
   remotePort?: number
@@ -129,11 +129,6 @@ export interface RemoteWorkspaceServerView {
   proxy?: string
   /** 自动同步时会安装的插件清单（属性面板展示）。 */
   plugins?: string[]
-  /**
-   * 该主机**额外勾选**的插件（本地自动同步之外的部分）。
-   * 与 `plugins` 的区别：`plugins` 是「本机可同步的候选」，这里是「这台机器额外补的」。
-   */
-  syncPlugins?: string[]
   /** 该工作区已禁用的插件（工作区级开关）。 */
   disabledPlugins?: string[]
 }
@@ -277,11 +272,6 @@ export interface SaveServerModeInput {
   installCommand?: string
   /** 远端 dsh-workspace 安装来源。 */
   workspaceSource?: { kind: 'tarball' } | { kind: 'git'; url: string } | { kind: 'npm'; spec: string }
-  /**
-   * 主机级插件同步白名单。`null` = 恢复全量（删字段）；数组 = 只同步这些。
-   * 只在「主机」维度生效：同一主机下的所有 Server 工作区共享。
-   */
-  syncPlugins?: string[] | null
   /** 工作区级禁用插件（`[]` = 全部启用）。 */
   disabledPlugins?: string[]
 }

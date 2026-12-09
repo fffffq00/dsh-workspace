@@ -56,15 +56,14 @@ describe('pluginListOf', () => {
   })
 })
 
-describe('syncPlugins 序列化', () => {
+describe('disabledPlugins 序列化', () => {
   const base = { enabled: true, submode: 'tool-offload' as const }
 
-  it('空额外勾选不写回文件（空数组 = 没有额外项）', () => {
+  it('空禁用列表不写回文件（空数组 = 没有禁用项）', () => {
     const none = normalizeServerConfig(base)
-    expect(serializeServerConfig(none)).not.toHaveProperty('syncPlugins')
-    const empty = normalizeServerConfig({ ...base, syncPlugins: [] })
-    expect(empty?.syncPlugins).toEqual([])
-    expect(serializeServerConfig(empty)).not.toHaveProperty('syncPlugins')
+    expect(serializeServerConfig(none)).not.toHaveProperty('disabledPlugins')
+    const empty = normalizeServerConfig({ ...base, disabledPlugins: [] })
+    expect(serializeServerConfig(empty)).not.toHaveProperty('disabledPlugins')
   })
 })
 

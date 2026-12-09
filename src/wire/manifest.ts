@@ -242,8 +242,6 @@ function remoteServerSchema() {
       autoSyncProfile: z.boolean().optional(),
       autoRegisterWorkspace: z.boolean().optional(),
       syncMemory: z.boolean().optional(),
-      /** 主机级插件同步白名单；null = 恢复全量。 */
-      syncPlugins: pluginList.nullable().optional(),
       /** 工作区级禁用插件（[] = 全部启用）。 */
       disabledPlugins: pluginList.optional(),
       proxy: z.string().max(2000).optional(),
@@ -266,8 +264,6 @@ function remoteServerSchema() {
     z.object({ op: z.literal('warm'), hostKey }).strict(),
     /** 设置 / 清除该主机的远端安装代理（空串 = 清除）。 */
     z.object({ op: z.literal('proxy'), hostKey, proxy: z.string().trim().max(2000) }).strict(),
-    /** 写主机级插件同步白名单（null = 恢复全量）。 */
-    z.object({ op: z.literal('sync-plugins-config'), hostKey, plugins: pluginList.nullable() }).strict(),
     /** 写某工作区禁用的插件（[] = 全部启用）。 */
     z.object({ op: z.literal('workspace-plugins'), localPath: z.string().min(1).max(4096), disabled: pluginList }).strict(),
     /** 查询「插件」页数据（主机级）。 */

@@ -447,27 +447,6 @@ export class RemoteServerHost {
   }
 
   /**
-   * 设置 / 清除某主机的「额外勾选插件」。
-   *
-   * 与 `setProxy` 一样是**主机级**设置：同一台机器只跑一个远端进程、只装一次插件，
-   * 所以按 hostKey 一次性写回该主机下所有 Server 工作区。
-   * 传 `null` 或 `[]` = 没有额外勾选（删字段），此时该主机只同步本地自动同步清单。
-   *
-   * 注意：新模型下主机视图不再提供「额外勾选」入口（远端页只管远端实际安装的插件），
-   * 这个方法保留是为了兼容老绑定文件里的 `syncPlugins` 字段与设置页的遗留调用。
-   */
-  setSyncPlugins(hostKey: string, plugins: readonly string[] | null): void {
-    const bindings = this.bindingsFor(hostKey)
-    const extra = pluginListOf(plugins ?? []) ?? []
-    for (const binding of bindings) {
-      if (binding.server === undefined) continue
-      const { syncPlugins: _drop, ...rest } = binding.server
-      this.rt.bindings.setServer(binding.localPath, extra.length === 0 ? rest : { ...rest, syncPlugins: extra })
-    }
-    this.refreshBindings()
-  }
-
-  /**
    * 设置某工作区**禁用**的插件（工作区级，与主机白名单正交）。
    *
    * 只影响本地 offload 注册哪些远端工具，远端进程完全不动 —— 所以开关即时生效

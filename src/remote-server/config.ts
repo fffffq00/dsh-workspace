@@ -55,18 +55,7 @@ export interface RemoteServerConfig {
   /** 是否同步本机全局记忆（默认 false，记忆带个人内容需显式开启）。 */
   syncMemory?: boolean
   /**
-   * 该主机**额外单独勾选**的插件（包名）。
-   *
-   * 语义（与 `proxy` 一样是**主机级**设置，一次写回该主机下所有 Server 工作区）：
-   * - 实际同步清单 = `本地自动同步清单`（`localAutoSyncPlugins`）∪ 本字段
-   * - `undefined` / `[]` → 没有任何额外勾选，只用本地自动同步清单
-   *
-   * 注意名字是历史遗留：V0.6 之前这里表示「白名单」（undefined = 全量）。
-   * 现在只存「本地没开自动同步、但这台机器要额外装」的那部分，避免与本地清单两份全量互相拉扯。
-   */
-  syncPlugins?: string[]
-  /**
-   * 该工作区**禁用**的插件包名（工作区级，与主机白名单是两个维度）。
+   * 该工作区**禁用**的插件包名（工作区级开关）。
    *
    * 缺省 / `undefined` = 全部启用。用「禁用」而不是「启用」：
    * 远端新装一个插件后应当自动生效，而不是要用户再回来勾一次。
@@ -249,8 +238,6 @@ export function normalizeServerConfig(input: unknown): RemoteServerConfig | unde
   if (typeof raw.autoSyncProfile === 'boolean') config.autoSyncProfile = raw.autoSyncProfile
   if (typeof raw.autoRegisterWorkspace === 'boolean') config.autoRegisterWorkspace = raw.autoRegisterWorkspace
   if (typeof raw.syncMemory === 'boolean') config.syncMemory = raw.syncMemory
-  const syncPlugins = pluginListOf(raw.syncPlugins)
-  if (syncPlugins !== undefined) config.syncPlugins = syncPlugins
   const disabledPlugins = pluginListOf(raw.disabledPlugins)
   if (disabledPlugins !== undefined) config.disabledPlugins = disabledPlugins
   const proxy = str(raw.proxy, 2000)
@@ -276,8 +263,6 @@ export function serializeServerConfig(config: RemoteServerConfig | undefined): R
   if (config.autoSyncProfile !== undefined) out.autoSyncProfile = config.autoSyncProfile
   if (config.autoRegisterWorkspace !== undefined) out.autoRegisterWorkspace = config.autoRegisterWorkspace
   if (config.syncMemory !== undefined) out.syncMemory = config.syncMemory
-  // 空列表等价于「没有任何额外勾选」，不写回文件（保持绑定文件干净）。
-  if (config.syncPlugins !== undefined && config.syncPlugins.length > 0) out.syncPlugins = config.syncPlugins
   // 注意 disabledPlugins 同理：空数组 = 没有禁用项。
   if (config.disabledPlugins !== undefined && config.disabledPlugins.length > 0) out.disabledPlugins = config.disabledPlugins
   if (config.proxy !== undefined) out.proxy = config.proxy

@@ -341,11 +341,6 @@ export type RemoteServerInput =
    * 传空串表示清除代理。
    */
   | { op: 'proxy'; hostKey: string; proxy: string }
-  /**
-   * 写某主机的「插件同步白名单」。`plugins: null` = 恢复全量（删字段）。
-   * 主机级设置：一次写回该主机下所有 Server 模式工作区。
-   */
-  | { op: 'sync-plugins-config'; hostKey: string; plugins: string[] | null }
   /** 写某工作区禁用的插件（`[]` = 全部启用）。工作区级设置，只影响本地 offload 过滤。 */
   | { op: 'workspace-plugins'; localPath: string; disabled: string[] }
   /**
@@ -396,7 +391,7 @@ export interface PrefsOutput {
   sidebar: SidebarPrefs
   /**
    * 全局「默认不同步到远端」的插件包名。
-   * 只对未保存显式 `syncPlugins` 的主机生效。
+   * 这是插件同步清单的**唯一**来源（见 `host.localAutoSyncPlugins`）。
    */
   defaultExcludeSyncPlugins: string[]
 }

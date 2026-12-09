@@ -1205,15 +1205,7 @@ export class WorkspaceGateway extends RemoteService {
                 ? {}
                 : { workspaceSource: existing.workspaceSource }
               : { workspaceSource: input.serverMode.workspaceSource }),
-            // 插件白名单 / 禁用列表：null 与 [] 语义不同，必须原样区分。
-            // 主机级白名单写回该主机所有工作区（与 proxy 一致），见下方的统一归一。
-            ...(input.serverMode.syncPlugins === undefined
-              ? existing?.syncPlugins === undefined
-                ? {}
-                : { syncPlugins: existing.syncPlugins }
-              : input.serverMode.syncPlugins === null
-                ? {}
-                : { syncPlugins: input.serverMode.syncPlugins }),
+            // 禁用列表：[] 等价于「没有禁用项」，不写回文件。
             ...(input.serverMode.disabledPlugins === undefined
               ? existing?.disabledPlugins === undefined
                 ? {}
@@ -1260,19 +1252,6 @@ export class WorkspaceGateway extends RemoteService {
         // 只改配置、不触发网络动作 —— 下一次 ensure / restart 时才生效。
         svc.setProxy(input.hostKey, input.proxy)
         this.rt.log.info('', 'remote-server', `远端安装代理已${input.proxy.trim() === '' ? '清除' : '设置为'}：${input.hostKey}`)
-        return { statuses: svc.statuses().map(toStatusView(svc)) }
-      }
-      if (input.op === 'sync-plugins-config') {
-        // 主机级「额外勾选」：与代理同理，一次写回该主机下所有 Server 工作区。
-        // 只改配置，不触发安装 —— 用户点「立即同步插件」时才真正装。
-        svc.setSyncPlugins(input.hostKey, input.plugins)
-        this.rt.log.info(
-          '',
-          'remote-server',
-          input.plugins === null || input.plugins.length === 0
-            ? `已清空本机额外勾选（只同步本地自动同步清单）：${input.hostKey}`
-            : `已更新本机额外勾选（${input.plugins.length} 个）：${input.hostKey}`
-        )
         return { statuses: svc.statuses().map(toStatusView(svc)) }
       }
       if (input.op === 'workspace-plugins') {
