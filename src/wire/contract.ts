@@ -70,6 +70,8 @@ export const METHODS = [
   'setDefaultExcludeSyncPlugins',
   'betterSidebarStatus',
   'betterSidebarSetEnabled',
+  'localPlugins',
+  'setLocalPluginEnabled',
   'sftpDirStamps',
   'openExternalUrl',
   'aiChanges',

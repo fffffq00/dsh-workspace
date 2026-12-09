@@ -166,6 +166,66 @@ export interface RuntimeProbe {
   pnpmPresent: boolean
 }
 
+/**
+ * 只看二进制的轻量探测：node 与 dsh 能否执行。
+ *
+ * 与 `runtimeProbeCommand` 的区别：
+ * - **不跑** `npm --version` / `pnpm --version`（各自要起一个 node 进程，慢且偶发超时，
+ *   超时就被当成「没装好」→ 每次连接都重新下载）；
+ * - 不依赖任何 sentinel / 标记文件，只信「文件可执行 + 退出码 0」。
+ *
+ * 输出三行：`NODE:<version|missing>`、`DSH:<version|missing>`、`NODEBIN:<path>`。
+ */
+export function runtimeBinaryProbeCommand(): string {
+  return [
+    runtimeEnv(),
+    `# DSHWS_BINARY_PROBE`,
+    `n="$DSHWS_RUNTIME_ROOT/node/bin/node"`,
+    // dsh 可能落在两种布局里：`npm install -g --prefix` 的 bin 目录，或本地安装的
+    // node_modules/.bin（升级 / 中断后两种都见过）。两个都探，谁先能跑用谁 ——
+    // 只探一种会让快速路径永远命中不了，用户看到的就是「每次连接都在下载」。
+    `d=""`,
+    `for c in "$DSHWS_RUNTIME_ROOT/npm/bin/dsh" "$DSHWS_RUNTIME_ROOT/node_modules/.bin/dsh"; do ` +
+      `if [ -x "$c" ] && "$c" --version >/dev/null 2>&1; then d="$c"; break; fi; done`,
+    // 用户自定义 dshBin 时以它为准（可能是系统里的 dsh）。
+    `[ -n "\${DSHWS_DSH_BIN:-}" ] && d="$DSHWS_DSH_BIN"`,
+    `echo "NODEBIN:$n"`,
+    `if [ -x "$n" ] && "$n" -v >/dev/null 2>&1; then echo "NODE:$("$n" -v 2>/dev/null)"; else echo "NODE:missing"; fi`,
+    `if [ -n "$d" ] && [ -x "$d" ] && "$d" --version >/dev/null 2>&1; then ` +
+      `echo "DSH:$("$d" --version 2>/dev/null | head -n 1)"; echo "DSHBIN:$d"; else echo "DSH:missing"; fi`
+  ].join('\n')
+}
+
+export interface BinaryProbe {
+  nodeOk: boolean
+  nodeVersion?: string
+  dshOk: boolean
+  dshVersion?: string
+  nodeBin?: string
+}
+
+/** 解析 runtimeBinaryProbeCommand 的输出。 */
+export function parseBinaryProbe(stdout: string): BinaryProbe {
+  const map = new Map<string, string>()
+  for (const line of stdout.replace(/\r\n/g, '\n').split('\n')) {
+    const index = line.indexOf(':')
+    if (index <= 0) continue
+    map.set(line.slice(0, index).trim(), line.slice(index + 1).trim())
+  }
+  const node = map.get('NODE')
+  const dsh = map.get('DSH')
+  const nodeOk = node !== undefined && node !== '' && node !== 'missing'
+  const dshOk = dsh !== undefined && dsh !== '' && dsh !== 'missing'
+  const nodeBin = map.get('NODEBIN')
+  return {
+    nodeOk,
+    ...(nodeOk ? { nodeVersion: node } : {}),
+    dshOk,
+    ...(dshOk ? { dshVersion: dsh } : {}),
+    ...(nodeBin === undefined || nodeBin === '' ? {} : { nodeBin })
+  }
+}
+
 /** 解析 runtimeProbeCommand 的输出。 */
 export function parseRuntimeProbe(stdout: string): RuntimeProbe {
   const map = new Map<string, string>()

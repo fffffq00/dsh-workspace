@@ -60,37 +60,14 @@ function ExternalLink(props: { href: string; children: ReactNode }) {
 export function SettingsPane(props: SettingsPaneProps) {
   const { t } = props
   const [takeover, setTakeover] = useState<boolean | null>(null)
-  const [excluded, setExcluded] = useState<string[] | null>(null)
-  const [newPlugin, setNewPlugin] = useState('')
-  const [savingExclude, setSavingExclude] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     void props.call('getPrefs', {}).then((p) => {
       setTakeover(p.takeoverAddWorkspace)
-      setExcluded(p.defaultExcludeSyncPlugins)
     }, props.onError)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  /** 写全局排除清单：成功用服务端返回值回填（保证与磁盘一致），失败保留原状。 */
-  const saveExcluded = (plugins: string[] | null): void => {
-    setSavingExclude(true)
-    void props.call('setDefaultExcludeSyncPlugins', { plugins }).then(
-      (p) => {
-        setExcluded(p.defaultExcludeSyncPlugins)
-        setNewPlugin('')
-        props.notify(t('settings.defaultExcludeSaved'))
-      },
-      props.onError
-    ).finally(() => setSavingExclude(false))
-  }
-
-  const addExcluded = (): void => {
-    const name = newPlugin.trim()
-    if (name === '' || excluded === null || excluded.includes(name)) return
-    saveExcluded([...excluded, name])
-  }
 
   const changeTakeover = (next: boolean): void => {
     setTakeover(next)
@@ -203,48 +180,8 @@ export function SettingsPane(props: SettingsPaneProps) {
         />
       </section>
 
-      {/* 全局「默认不同步到远端」插件清单 —— 只对未自定义白名单的主机生效。 */}
-      <section className="dshws-set-card">
-        <div className="dshws-section-title">{t('settings.defaultExclude')}</div>
-        <div className="dshws-set-desc" style={{ marginBottom: 10 }}>{t('settings.defaultExcludeHint')}</div>
-        <div className="dshws-mem-toolbar" style={{ marginBottom: 8 }}>
-          <input
-            className="dshws-set-input"
-            value={newPlugin}
-            placeholder={t('settings.defaultExcludePlaceholder')}
-            disabled={excluded === null || savingExclude}
-            onChange={(e) => setNewPlugin(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') addExcluded()
-            }}
-          />
-          <Button size="sm" disabled={excluded === null || savingExclude || newPlugin.trim() === ''} onClick={addExcluded}>
-            {t('settings.defaultExcludeAdd')}
-          </Button>
-          <Button size="sm" variant="ghost" disabled={savingExclude} onClick={() => saveExcluded(null)}>
-            {t('settings.defaultExcludeReset')}
-          </Button>
-        </div>
-        {excluded === null ? (
-          <div className="dshws-mem-hint">{t('plugins.loading')}</div>
-        ) : excluded.length === 0 ? (
-          <div className="dshws-mem-hint">{t('settings.defaultExcludeEmpty')}</div>
-        ) : (
-          excluded.map((name) => (
-            <div key={name} className="dshws-mem-row">
-              <span className="dshws-mem-node-label">{name}</span>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={savingExclude}
-                onClick={() => saveExcluded(excluded.filter((item) => item !== name))}
-              >
-                {t('settings.defaultExcludeRemoving')}
-              </Button>
-            </div>
-          ))
-        )}
-      </section>
+      {/* 全局「默认不同步到远端」插件清单已挪到「插件」页的「本地」视图：
+          每个插件一个「自动同步」开关，比在这里手工输入包名直观。 */}
 
       <UpdateSection t={t} call={props.call} onError={props.onError} />
 

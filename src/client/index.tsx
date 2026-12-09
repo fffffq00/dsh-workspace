@@ -128,10 +128,13 @@ export function apply(ctx: ClientContext): void {
         inject: () => ({
           t,
           api,
-          onDetails: () => {
+          onDetails: (hostId?: string) => {
             const layout = ctx.get('layout') as { selectPanel?: (id: string | null) => void } | undefined
             layout?.selectPanel?.(PANEL_ID)
-            requestSectionNow('remote')
+            // 直接跳到「连接日志」分区并定位到这台主机：用户点「查看详情」就是想知道
+            // 这台机器卡在哪一步 / 报了什么错，只切到页面顶部的概览等于什么都没给出。
+            // hostId 是宿主侧的 UUID，页面用它反查主机；反查不到就退回不预选（不报错）。
+            requestSectionNow('logs', hostId)
           }
         })
       },

@@ -39,8 +39,23 @@ export interface ConnectOptions {
   keepaliveIntervalMs?: number
 }
 
-const DEFAULT_TIMEOUT = 20_000
+/**
+ * SSH 握手超时的下限（毫秒）。
+ *
+ * 容器 / 虚拟机在宿主机高负载时，握手要 10 秒以上才完成；按 20 秒以外的更短值配置
+ * 会误判成 `Timed out while waiting for handshake`。这里把下限钉死，用户配置再小也不会
+ * 低于它（用户要求的 20 秒即此值）。
+ */
+export const MIN_READY_TIMEOUT_MS = 20_000
+
+const DEFAULT_TIMEOUT = MIN_READY_TIMEOUT_MS
 const DEFAULT_KEEPALIVE = 15_000
+
+/** 把配置里的超时收敛到不低于 {@link MIN_READY_TIMEOUT_MS}。 */
+export function readyTimeoutOf(timeoutMs: number | undefined): number {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs)) return MIN_READY_TIMEOUT_MS
+  return Math.max(MIN_READY_TIMEOUT_MS, Math.floor(timeoutMs))
+}
 
 /**
  * 一条已建立的 SSH 连接。
@@ -114,7 +129,7 @@ export class SshConnection {
       host: target.hostname,
       port: target.port,
       username: target.username,
-      readyTimeout: options.timeoutMs ?? DEFAULT_TIMEOUT,
+      readyTimeout: readyTimeoutOf(options.timeoutMs),
       keepaliveInterval: options.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE,
       ...(socket !== undefined ? { sock: socket } : {}),
       // TOFU：ssh2 把指纹校验交给这个回调，返回 false 即中断握手。

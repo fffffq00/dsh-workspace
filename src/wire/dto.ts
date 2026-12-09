@@ -18,6 +18,7 @@ import type { ListResult, ReadResult, RemoteEntry, RemoveResult, SearchResult } 
 
 import type { UpdateStatus, UploadView } from '../update/updater.js'
 import type { BetterSidebarStatus, BetterSidebarToggleOutput } from '../better-sidebar.js'
+import type { LocalPluginsView } from './remote-server.js'
 import type { SidebarPrefs, SidebarPrefsPatch } from './sidebar-prefs.js'
 import type { AiChangeBase, AiChangesResult } from './ai-changes.js'
 import type { SubagentLiveResult, TeamTaskCreateInput, TeamTaskMutationResult, TeamTaskUpdateInput, WorkflowRunsResult } from './tasks.js'
@@ -33,7 +34,7 @@ import type {
 } from './remote-server.js'
 
 export type { RecentTerminal, TerminalView, ListResult, ReadResult, RemoteEntry, RemoveResult, SearchResult, UpdateStatus, UploadView }
-export type { BetterSidebarStatus, BetterSidebarToggleOutput, SidebarPrefs, SidebarPrefsPatch }
+export type { BetterSidebarStatus, BetterSidebarToggleOutput, SidebarPrefs, SidebarPrefsPatch, LocalPluginsView }
 
 /**
  * 认证输入。
@@ -234,6 +235,15 @@ export interface MethodIO {
   /** 禁用 / 启用 dsh-better-sidebar（整个 profile 生效，界面先确认）。 */
   betterSidebarSetEnabled: [{ enabled: boolean }, BetterSidebarToggleOutput]
   /**
+   * 「插件」页「本地」视图：本机已装插件清单（含本机启用状态与是否自动同步）。
+   *
+   * 数据源是宿主 pluginManager 的 listPlugins()，与宿主「插件」页同一份；
+   * 宿主缺席时返回 `available: false`，界面引导用户去宿主插件页处理。
+   */
+  localPlugins: [Record<string, never>, LocalPluginsView]
+  /** 启用 / 禁用某个本机插件（写 profile 补丁并热重载，整个 profile 生效）。 */
+  setLocalPluginEnabled: [{ entryId: string; enabled: boolean }, LocalPluginsView]
+  /**
    * 文件树自动刷新：一批目录的修改时间（毫秒；不存在 / 无权限为 null）。目录增删改名条目时 mtime 变化，
    * 浏览器轮询比对后只重载变了的目录。本机限会话工作区内，远程沿用其余 sftp* 方法的规则。
    */
@@ -339,12 +349,17 @@ export type RemoteServerInput =
   /** 写某工作区禁用的插件（`[]` = 全部启用）。工作区级设置，只影响本地 offload 过滤。 */
   | { op: 'workspace-plugins'; localPath: string; disabled: string[] }
   /**
-   * 查询「插件」页所需的全部数据（主机级：白名单 / 候选 / 远端已注册分组 / 全局默认清单）。
+   * 查询「插件」页所需的全部数据（主机级）：远端**实际已安装**的插件清单 / 本地自动同步清单 /
+   * 远端已注册分组。
    *
    * 只按 hostKey 查询：同一台主机只有一个远端进程、一份插件安装清单，
    * 工作区维度不再是插件安装的单位（工作区级开关保留数据结构，暂不开放界面）。
    */
   | { op: 'plugin-tools'; hostKey: string }
+  /** 独立启用 / 禁用**远端主机上**的某个插件（只动这一台机器，不受本地「自动同步」影响）。 */
+  | { op: 'remote-plugin-toggle'; hostKey: string; name: string; enabled: boolean }
+  /** 从**远端主机**卸载某个插件（二次确认由前端负责；返回卸载后的最新视图）。 */
+  | { op: 'remote-plugin-remove'; hostKey: string; name: string }
 
 /** 远端 Server 模式的输出。 */
 export interface RemoteServerOutput {

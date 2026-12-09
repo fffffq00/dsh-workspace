@@ -13,7 +13,7 @@ import { ensurePluginRoot } from './vault/store.js'
 import { WorkspaceGateway } from './gateway.js'
 import { HOST_MANIFEST } from './wire/manifest.js'
 import { TERMINAL_WS_PATH } from './wire/contract.js'
-import { createRuntime, type SessionPersistenceLike, type SessionsLike, type WorkspaceRuntime } from './runtime.js'
+import { acquireRemoteServer, createRuntime, type SessionPersistenceLike, type SessionsLike, type WorkspaceRuntime } from './runtime.js'
 import type { PluginManagerLike } from './update/updater.js'
 import { UPDATE_HTTP_PREFIX, createUpdateHttpHandler } from './update/http.js'
 import path from 'node:path'
@@ -189,14 +189,24 @@ export function apply(ctx: Context, config: PluginConfig): void {
 
   // 远端 DSH Server 模式：懒加载 —— 这里只装配服务，不连任何主机；
   // 真正拉起远端进程与隧道发生在用户进入 Server 模式工作区（或点「重启」）时。
-  const remoteServer = new RemoteServerHost(runtime, {
-    ...(config.remoteServerProxy.trim() === '' ? {} : { defaultProxy: config.remoteServerProxy.trim() })
+  //
+  // **进程级单例**：宿主改任意插件的启用状态都会触发整 profile 的 HMR reconcile，
+  // 本插件 fiber 一旦被重建，apply() 里的 teardown 就会跑。若把 remoteServer 建在闭包里
+  // 并在 teardown 时 dispose()，所有 SSH 隧道会跟着被拆掉 —— 远程工作区变灰、页面断连。
+  // 交给 runtime 的进程级单例后，插件重载只换引用，隧道与远端进程原地不动。
+  const remoteServer = acquireRemoteServer(config, () => {
+    const created = new RemoteServerHost(runtime, {
+      ...(config.remoteServerProxy.trim() === '' ? {} : { defaultProxy: config.remoteServerProxy.trim() })
+    })
+    created.refreshBindings()
+    return created
   })
   runtime.remoteServer = remoteServer
   remoteServer.refreshBindings()
   ctx.effect(
     () => () => {
-      void remoteServer.dispose()
+      // 只解除引用，不断隧道：见上面的单例说明。进程退出时 SSH 连接由内核回收。
+      if (runtime.remoteServer === remoteServer) runtime.remoteServer = undefined
     },
     'dsh-workspace: remote server'
   )

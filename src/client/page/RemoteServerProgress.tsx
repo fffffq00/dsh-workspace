@@ -21,9 +21,21 @@ export interface ProgressLike {
   stage?: WireServerStage
   detail?: string
   step?: string
+  /** 当前步骤已耗时（毫秒）。宿主每秒补报一次，进度条据此显示「已用 42 秒」。 */
+  elapsedMs?: number
   lastError?: string
   logTail?: string
   errorStage?: WireServerStage
+}
+
+/** 毫秒 → 「12 秒」/「1 分 05 秒」。不足 1 秒不显示（刚切换步骤时会闪）。 */
+function elapsedLabel(ms: number | undefined): string | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 1000) return undefined
+  const total = Math.floor(ms / 1000)
+  if (total < 60) return `${total} 秒`
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  return `${minutes} 分 ${String(seconds).padStart(2, '0')} 秒`
 }
 
 /** 该状态是否值得显示进度条（进行中或刚失败）。 */
@@ -57,6 +69,8 @@ export function ServerProgress(props: ServerProgressProps) {
   const percent = Math.max(0, Math.min(100, status.progress ?? (failed ? 100 : ready ? 100 : 0)))
   const stage = failed ? (status.errorStage ?? status.stage) : status.stage
   const detail = status.detail ?? status.step
+  // 只有进行中才显示秒数：失败后停在错误态，再涨秒数会误导。
+  const elapsed = failed || ready ? undefined : elapsedLabel(status.elapsedMs)
   return (
     <div
       className="dshws-rs-progress"
@@ -68,7 +82,10 @@ export function ServerProgress(props: ServerProgressProps) {
         <span className="dshws-rs-progress-title">
           {failed ? t('rs.progress.failed', { stage: stageLabel(t, stage) }) : stageLabel(t, stage)}
         </span>
-        <span className="dshws-rs-progress-percent dshws-mono">{t('rs.progress.percent', { percent: String(percent) })}</span>
+        <span className="dshws-rs-progress-percent dshws-mono">
+          {elapsed === undefined ? null : <span className="dshws-rs-progress-elapsed">{elapsed}</span>}
+          {t('rs.progress.percent', { percent: String(percent) })}
+        </span>
       </div>
       <div
         className="dshws-rs-progress-track"

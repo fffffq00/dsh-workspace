@@ -63,6 +63,25 @@ export interface BootstrapProgress {
   stage: BootstrapStage
   /** 当前正在执行的命令或最近一行日志。 */
   detail?: string
+  /** 当前步骤已耗时（毫秒）。前端据此显示「已用 42 秒」，用户能判断是在动还是卡死。 */
+  elapsedMs?: number
+}
+
+/** 当前步骤的起始时刻（同一段文案反复上报时不重置）。 */
+export interface StepClock {
+  text: string
+  startedAt: number
+}
+
+/**
+ * 进入一个新步骤，返回新的时钟状态。
+ *
+ * 引导过程中同一段文案会被反复上报（等待日志时的「等待远端 dsh 就绪：…」每 250ms 一次），
+ * 每次都重置会让「已耗时」永远停在 0，所以只在文案变化时才重新计时。
+ */
+export function tickStepClock(clock: StepClock | undefined, text: string, now: number): StepClock {
+  if (clock !== undefined && clock.text === text) return clock
+  return { text, startedAt: now }
 }
 
 /** 由阶段推出进度事件。 */
@@ -88,10 +107,13 @@ export function mergeProgress(previous: BootstrapProgress | undefined, next: Boo
   }
   const stage = order(next.stage) >= order(previous.stage) ? next.stage : previous.stage
   const detail = next.detail ?? (stage === previous.stage ? previous.detail : undefined)
+  // 计时跟随 detail：detail 换了就是新步骤，没换就沿用旧起点，别让秒数反复归零。
+  const elapsedMs = next.elapsedMs ?? (detail === previous.detail ? previous.elapsedMs : undefined)
   return {
     progress,
     stage,
-    ...(detail === undefined ? {} : { detail })
+    ...(detail === undefined ? {} : { detail }),
+    ...(elapsedMs === undefined ? {} : { elapsedMs })
   }
 }
 

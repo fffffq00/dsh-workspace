@@ -31,6 +31,7 @@ import { execRootOf, toRemotePath } from './workspace/bindings.js'
 import { bindingPathView, execFromEither, resolveWorkspaceRoots, sftpFromEither } from './ssh/path-view.js'
 import { REMOTE_MARKER } from './agent/present-tool.js'
 import { BetterSidebarError, betterSidebarSetEnabled, betterSidebarStatus } from './better-sidebar.js'
+import { LocalPluginError, readLocalPlugins, setLocalPluginEnabled as applyLocalPluginEnabled } from './local-plugins.js'
 import { isAllowedExternalUrl } from './wire/open-with.js'
 import { openExternal } from './open-external.js'
 import { foldAiChanges } from './agent/ai-changes.js'
@@ -787,6 +788,38 @@ export class WorkspaceGateway extends RemoteService {
     })
   }
 
+  /**
+   * 「插件」页「本地」视图：本机已装插件 + 本机启用状态 + 是否自动同步。
+   *
+   * 数据源是**磁盘 / 配置里的已安装清单**（profile package.json），再合并宿主
+   * pluginManager 的运行时状态。不能直接用 `listPlugins()` 当列表 —— 它读的是
+   * Loader 运行态：插件被禁用后会被 HMR 摘掉，从列表消失就再也点不回来，
+   * 而且还会混进 `cordis:include` 之类宿主内部条目。
+   *
+   * 宿主缺席不是错误：返回 `available: false`，界面引导用户去宿主插件页手动处理。
+   */
+  localPlugins(_: In<'localPlugins'>): Out<'localPlugins'> {
+    return this.guard(async () =>
+      readLocalPlugins(this.rt.host.pluginManager, this.rt.prefs.get().defaultExcludeSyncPlugins)
+    )
+  }
+
+  /** 启用 / 禁用某个本机插件（写 profile 补丁 + 热重载，整个 profile 生效）。 */
+  setLocalPluginEnabled(input: In<'setLocalPluginEnabled'>): Out<'setLocalPluginEnabled'> {
+    return this.guard(async () => {
+      try {
+        const out = await applyLocalPluginEnabled(this.rt.host.pluginManager, input.entryId, input.enabled)
+        const verb = input.enabled ? '启用' : '禁用'
+        if (out.application === 'failed') this.rt.log.warn('', 'config', `${verb}本机插件失败：${out.error ?? ''}`)
+        else this.rt.log.info('', 'config', `已${verb}本机插件（${out.application}）：${input.entryId}`)
+      } catch (error) {
+        if (error instanceof LocalPluginError) throw new RemoteError(ERROR_CODES.failed, error.message, {})
+        throw error
+      }
+      return await readLocalPlugins(this.rt.host.pluginManager, this.rt.prefs.get().defaultExcludeSyncPlugins)
+    })
+  }
+
   private prefsOutput(prefs = this.rt.prefs.get()): MethodIO['getPrefs'][1] {
     return {
       ignore: prefs.ignore,
@@ -1230,15 +1263,15 @@ export class WorkspaceGateway extends RemoteService {
         return { statuses: svc.statuses().map(toStatusView(svc)) }
       }
       if (input.op === 'sync-plugins-config') {
-        // 主机级白名单：与代理同理，一次写回该主机下所有 Server 工作区。
+        // 主机级「额外勾选」：与代理同理，一次写回该主机下所有 Server 工作区。
         // 只改配置，不触发安装 —— 用户点「立即同步插件」时才真正装。
         svc.setSyncPlugins(input.hostKey, input.plugins)
         this.rt.log.info(
           '',
           'remote-server',
-          input.plugins === null
-            ? `插件同步白名单已恢复全量：${input.hostKey}`
-            : `插件同步白名单已更新（${input.plugins.length} 个）：${input.hostKey}`
+          input.plugins === null || input.plugins.length === 0
+            ? `已清空本机额外勾选（只同步本地自动同步清单）：${input.hostKey}`
+            : `已更新本机额外勾选（${input.plugins.length} 个）：${input.hostKey}`
         )
         return { statuses: svc.statuses().map(toStatusView(svc)) }
       }
@@ -1254,7 +1287,26 @@ export class WorkspaceGateway extends RemoteService {
       }
       if (input.op === 'plugin-tools') {
         // 主机级：一台机器一个远端进程、一份插件安装清单，与工作区无关。
+        // 列表只含远端**实际已安装**的插件（读远端 profile），不是本机候选镜像。
         return { statuses: svc.statuses().map(toStatusView(svc)), plugins: await svc.pluginTools(input.hostKey) }
+      }
+      if (input.op === 'remote-plugin-toggle') {
+        // 远端独立启停：只写远端补丁层里该包自己的那一行，不碰本地配置与其它插件。
+        const out = await svc.setRemotePluginEnabled(input.hostKey, input.name, input.enabled)
+        return {
+          statuses: svc.statuses().map(toStatusView(svc)),
+          result: { status: toStatusView(svc)(svc.statuses()[0]!), step: out.step },
+          plugins: await svc.pluginTools(input.hostKey)
+        }
+      }
+      if (input.op === 'remote-plugin-remove') {
+        // 远端卸载：只删目标包，其它插件与启停状态保持不动。
+        const out = await svc.removeRemotePlugin(input.hostKey, input.name)
+        return {
+          statuses: svc.statuses().map(toStatusView(svc)),
+          result: { status: toStatusView(svc)(svc.statuses()[0]!), step: out.step },
+          plugins: await svc.pluginTools(input.hostKey)
+        }
       }
       const result = await svc.action(input.hostKey, input.action)
       return {

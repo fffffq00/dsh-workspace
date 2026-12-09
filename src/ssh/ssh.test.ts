@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { HostKeyChangedError, KnownHosts, fingerprintOf } from './hostkey.js'
 import { SshPool } from './pool.js'
+import { MIN_READY_TIMEOUT_MS, readyTimeoutOf } from './connection.js'
 import { ConnectionLog } from '../log/connection-log.js'
 import type { ResolvedTarget } from '../types.js'
 
@@ -218,8 +219,69 @@ describe('连接池', () => {
     pool.dispose()
   })
 
-  it('dispose 后拒绝新连接 —— 防止插件卸载后仍在后台拨号', async () => {
-    const pool = new SshPool(new KnownHosts(), new ConnectionLog())
+  it('同一主机不同用途的握手串行执行 —— 避免并发未认证连接触发容器限流', async () => {
+    const pool = new SshPool(new KnownHosts(), new ConnectionLog(), {
+      maxReconnectAttempts: 1,
+      reconnectBaseDelayMs: 1
+    })
+    let inFlight = 0
+    let peak = 0
+    /** 永不返回的拨号：三条并发时 if 真的同时飞，peak 会变成 3。 */
+    const resolve = (): Promise<ResolvedTarget> => {
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+      return new Promise<ResolvedTarget>(() => {})
+    }
+    const settled = Promise.allSettled([
+      pool.acquire('h1', 'terminal', resolve),
+      pool.acquire('h1', 'file', resolve),
+      pool.acquire('h1', 'agent', resolve)
+    ])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(peak).toBe(1)
+    pool.dispose()
+    void settled
+  })
+
+  it('握手锁按主机隔离：不同主机可以同时拨号', async () => {
+    const pool = new SshPool(new KnownHosts(), new ConnectionLog(), {
+      maxReconnectAttempts: 1,
+      reconnectBaseDelayMs: 1
+    })
+    const started: string[] = []
+    const slow = (id: string) => async (): Promise<ResolvedTarget> => {
+      started.push(id)
+      await new Promise((r) => setTimeout(r, 1))
+      throw new Error('fail')
+    }
+    const results = await Promise.allSettled([
+      pool.acquire('h1', 'terminal', slow('h1')),
+      pool.acquire('h2', 'terminal', slow('h2'))
+    ])
+    expect(results.every((r) => r.status === 'rejected')).toBe(true)
+    expect(started).toEqual(['h1', 'h2'])
+    pool.dispose()
+  })
+
+  it('前一条握手失败不会卡死后一条', async () => {
+    const pool = new SshPool(new KnownHosts(), new ConnectionLog(), {
+      maxReconnectAttempts: 1,
+      reconnectBaseDelayMs: 1
+    })
+    const second = vi.fn<() => ResolvedTarget>(() => {
+      throw new Error('second')
+    })
+    const first = pool.acquire('h1', 'terminal', () => {
+      throw new Error('first')
+    })
+    const queued = pool.acquire('h1', 'file', second)
+    await expect(first).rejects.toThrow('first')
+    await expect(queued).rejects.toThrow('second')
+    expect(second).toHaveBeenCalledTimes(1)
+    pool.dispose()
+  })
+
+  it('dispose 后拒绝新连接 —— 防止插件卸载后仍在后台拨号', async () => {    const pool = new SshPool(new KnownHosts(), new ConnectionLog())
     pool.dispose()
     await expect(
       pool.acquire('h1', 'terminal', () => {
@@ -244,6 +306,16 @@ describe('连接池', () => {
     expect(seen).toContain('error')
     off()
     pool.dispose()
+  })
+})
+
+describe('握手超时下限', () => {
+  it('未配置 / 配得过小时都收敛到 20 秒；配得更大时保留用户值', () => {
+    expect(MIN_READY_TIMEOUT_MS).toBe(20_000)
+    expect(readyTimeoutOf(undefined)).toBe(MIN_READY_TIMEOUT_MS)
+    expect(readyTimeoutOf(1_000)).toBe(MIN_READY_TIMEOUT_MS)
+    expect(readyTimeoutOf(Number.NaN)).toBe(MIN_READY_TIMEOUT_MS)
+    expect(readyTimeoutOf(45_000)).toBe(45_000)
   })
 })
 

@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { Duplex } from 'node:stream'
-import { RemoteServerService, type ServerStatus } from './service.js'
+import { RemoteServerService, isHostConnected, type ServerStatus } from './service.js'
 import { RemoteServerBootstrapper } from './bootstrapper.js'
 import type { RemoteShell, ShellResult } from './shell.js'
 import type { TunnelDialer, TunnelFactory, TunnelListener } from './tunnel-manager.js'
@@ -24,7 +24,7 @@ class ScriptedShell implements RemoteShell {
     if (/\/dev\/tcp/.test(command)) return { ...base, stdout: 'CLOSED' }
     if (/cat .*remote-server\.log/.test(command)) return { ...base, stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' }
     if (/pgrep -f/.test(command)) return { ...base, stdout: '1234' }
-    if (/setsid nohup/.test(command)) return { ...base, stdout: '1234' }
+    if (/nohup .*node -e/.test(command)) return { ...base, stdout: 'PID=1234' }
     return base
   }
 }
@@ -178,5 +178,64 @@ describe('RemoteServerService', () => {
     const service = new RemoteServerService({ shellFor: () => shell, dialerFor: () => dialer })
     expect(service.peek('root@h:22')).toEqual({})
     expect(shell.commands).toHaveLength(0)
+  })
+
+  it('同一主机引导串行执行（不会并发探测 / 拉起）', async () => {
+    const shell = new ScriptedShell()
+    const factory = new MemoryFactory()
+    const { TunnelManager } = await import('./tunnel-manager.js')
+    const manager = new TunnelManager({ dialerFor: () => dialer, factory, healthIntervalMs: 0 })
+    let inFlight = 0
+    let peak = 0
+    let bootstraps = 0
+    const service = new RemoteServerService({
+      shellFor: () => shell,
+      dialerFor: () => dialer,
+      tunnelManager: manager,
+      createBootstrapper: (options) => {
+        bootstraps += 1
+        inFlight += 1
+        peak = Math.max(peak, inFlight)
+        const release = (): void => {
+          inFlight -= 1
+        }
+        return new RemoteServerBootstrapper({
+          ...options,
+          sleep: async () => {
+            // 引导过程中让出事件循环：两条流程真的并发时，这里会看到 peak = 2。
+            await new Promise((r) => setTimeout(r, 5))
+            release()
+          }
+        })
+      }
+    })
+    const config = { enabled: true, submode: 'full-proxy' as const }
+    // 第一条真的在跑；第二条到达时必须排队等它结束。
+    const first = service.ensure({ hostId: 'h1', hostKey: 'root@h:22', config })
+    await new Promise((r) => setTimeout(r, 1))
+    const second = service.ensure({ hostId: 'h1', hostKey: 'root@h:22', config })
+    const results = await Promise.all([first, second])
+    expect(peak).toBe(1)
+    expect(new Set(results.map((r) => r.localPort)).size).toBe(1)
+    expect(factory.listeners).toHaveLength(1)
+    void bootstraps
+  })
+
+  it('isHostConnected 只在 ready 时为真', async () => {
+    const shell = new ScriptedShell()
+    const factory = new MemoryFactory()
+    const { TunnelManager } = await import('./tunnel-manager.js')
+    const manager = new TunnelManager({ dialerFor: () => dialer, factory, healthIntervalMs: 0 })
+    const service = new RemoteServerService({
+      shellFor: () => shell,
+      dialerFor: () => dialer,
+      tunnelManager: manager,
+      createBootstrapper: (options) => new RemoteServerBootstrapper({ ...options, sleep: async () => undefined })
+    })
+    expect(isHostConnected(service.status('root@h:22')?.phase)).toBe(false)
+    await service.ensure({ hostId: 'h1', hostKey: 'root@h:22', config: { enabled: true, submode: 'tool-offload' } })
+    expect(isHostConnected(service.status('root@h:22')?.phase)).toBe(true)
+    await service.disconnect('root@h:22')
+    expect(isHostConnected(service.status('root@h:22')?.phase)).toBe(false)
   })
 })

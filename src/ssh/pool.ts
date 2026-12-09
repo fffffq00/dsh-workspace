@@ -89,6 +89,19 @@ export class SshPool {
   private entries = new Map<string, PoolEntry>()
   private statusListeners = new Set<(status: ConnectionStatus) => void>()
   private disposed = false
+  /**
+   * 主机级握手锁（按 hostId 串行）。
+   *
+   * 三个用途（terminal / file / agent）各有一个池，并发进入同一台主机时会**同时**打出
+   * 三条尚未认证的 SSH 连接；容器类主机（OpenSSH 的 MaxStartups 默认 10:30:100）在
+   * 3 个工作区共用一台机器重连时很容易被判成未认证洪泛，表现为
+   * `Timed out while waiting for handshake`。这里把同一主机的握手串成一条队列：
+   * 前一条连接一旦完成（或失败），后一条才开始拨号。
+   *
+   * 不做「同主机跨用途复用同一条连接」：分池的本意就是终端不被大文件传输拖慢，
+   * 串行化只解决握手风暴，不改变通道隔离。
+   */
+  private readonly hostLocks = new Map<string, Promise<void>>()
 
   constructor(
     private readonly knownHosts: KnownHosts,
@@ -127,12 +140,38 @@ export class SshPool {
     if (entry.pending !== null) return await entry.pending
 
     const epoch = entry.epoch
-    const attempt = this.dialWithRetry(hostId, kind, entry, epoch, resolve)
+    // 同一主机同一用途只跑一条：先占住主机级握手锁，占到时可能别的用途刚把这条拨通。
+    const attempt = this.withHostLock(hostId, async () => {
+      if (this.disposed) throw new Error('连接池已释放。')
+      if (entry.connection !== null) return entry.connection
+      return await this.dialWithRetry(hostId, kind, entry, epoch, resolve)
+    })
     entry.pending = attempt
     try {
       return await attempt
     } finally {
       if (entry.pending === attempt) entry.pending = null
+    }
+  }
+
+  /**
+   * 按 hostId 串行执行一次握手。队列只做互斥，不做合并 —— 不同用途仍需各自的连接，
+   * 只是不允许同时在飞。
+   */
+  private async withHostLock<T>(hostId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.hostLocks.get(hostId)
+    // 前一条无论成功失败都要放行，否则一次失败会卡死整台主机的后续连接。
+    const current = (previous ?? Promise.resolve()).then(task, task)
+    const settled = current.then(
+      () => undefined,
+      () => undefined
+    )
+    this.hostLocks.set(hostId, settled)
+    try {
+      return await current
+    } finally {
+      // 队尾就是自己时才清掉锁记录，避免把后来者的排队信息抹掉。
+      if (this.hostLocks.get(hostId) === settled) this.hostLocks.delete(hostId)
     }
   }
 
@@ -178,6 +217,25 @@ export class SshPool {
           connectedAt: new Date().toISOString(),
           lastError: undefined
         })
+        // 记一行「这条通道什么时候建好、花了多久、经过哪些跳板」：
+        // 排查「为什么这么慢 / 为什么老是重连」时，这是唯一能还原过程的信息。
+        this.log.info(
+          hostId,
+          'handshake',
+          `已建立 ${kind} 通道：${target.hostname}:${target.port}（${Date.now() - startedAt}ms${attempt === 0 ? '' : `，第 ${attempt + 1} 次尝试`}）`,
+          undefined,
+          {
+            durationMs: Date.now() - startedAt,
+            extra: {
+              kind,
+              host: target.hostname,
+              port: target.port,
+              username: target.username,
+              attempt: attempt + 1,
+              hops: (target.jumpChain ?? []).map((hop) => `${hop.hostname}:${hop.port}`)
+            }
+          }
+        )
         this.attachDropHandler(hostId, kind, entry, epoch, connection)
         return connection
       } catch (error) {
@@ -189,7 +247,9 @@ export class SshPool {
           this.log.warn(
             hostId,
             'handshake',
-            `连接失败，${delay}ms 后重试（第 ${attempt + 1}/${maxAttempts} 次）。`
+            `连接失败，${delay}ms 后重试（第 ${attempt + 1}/${maxAttempts} 次）。`,
+            error instanceof Error ? error.message : String(error),
+            { durationMs: Date.now() - startedAt, extra: { kind, attempt: attempt + 1, delayMs: delay } }
           )
           await sleep(delay)
         }
@@ -198,6 +258,10 @@ export class SshPool {
 
     const message = lastError instanceof Error ? lastError.message : String(lastError)
     this.setStatus(entry, { phase: 'error', lastError: message })
+    // 最终失败必须留一条 error：重试日志只有 warn，用户看到「连接失败」时要能直接定位原因。
+    this.log.error(hostId, 'handshake', `建立 ${kind} 通道失败（已用尽重试）：${message}`, lastError, {
+      extra: { kind }
+    })
     throw lastError instanceof Error ? lastError : new Error(message)
   }
 
@@ -223,7 +287,7 @@ export class SshPool {
 
   /** 主动断开某主机的连接。kind 省略则断开该主机的全部用途。 */
   disconnect(hostId: string, kind?: ChannelKind): void {
-    const kinds: ChannelKind[] = kind === undefined ? ['terminal', 'file'] : [kind]
+    const kinds: ChannelKind[] = kind === undefined ? ['terminal', 'file', 'agent'] : [kind]
     for (const k of kinds) {
       const entry = this.entries.get(this.keyOf(hostId, k))
       if (entry === undefined) continue
@@ -280,6 +344,7 @@ export class SshPool {
       }
     }
     this.entries.clear()
+    this.hostLocks.clear()
     this.statusListeners.clear()
   }
 }

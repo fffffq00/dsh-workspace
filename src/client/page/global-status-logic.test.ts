@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest'
 import { attentionCount, needsAttention, pickAttentionTarget } from './global-status-logic.js'
 import { isPanelMounted, markPanelMounted, subscribePanelPresence } from './panel-presence.js'
-import { onSectionRequest, requestSectionNow, takeRequestedSection } from './update-flag.js'
+import { onSectionRequest, requestSectionNow, takeRequestedSection, takeRequestedTarget } from './update-flag.js'
 import type { RemoteServerStatusView } from '../../wire/remote-server.js'
 
 function status(phase: RemoteServerStatusView['phase'], hostKey = 'root@h:22'): RemoteServerStatusView {
@@ -113,5 +113,39 @@ describe('分区跳转（全局状态条「查看详情」）', () => {
     bad()
     good()
     takeRequestedSection()
+  })
+
+  it('跳转可以带上目标主机：监听者能收到第二个参数', () => {
+    takeRequestedSection()
+    takeRequestedTarget()
+    const seen: Array<[string, string | undefined]> = []
+    const off = onSectionRequest((s, target) => seen.push([s, target]))
+    requestSectionNow('logs', 'host-42')
+    expect(seen).toEqual([['logs', 'host-42']])
+    // 页面已挂载时不留下待消费值。
+    expect(takeRequestedSection()).toBeNull()
+    expect(takeRequestedTarget()).toBeNull()
+    off()
+  })
+
+  it('页面未挂载时目标随分区一起留存，挂载后成对取走', () => {
+    takeRequestedSection()
+    takeRequestedTarget()
+    requestSectionNow('logs', 'host-7')
+    expect(takeRequestedSection()).toBe('logs')
+    expect(takeRequestedTarget()).toBe('host-7')
+    // 取过即清，不会让下一次挂载莫名跳转。
+    expect(takeRequestedTarget()).toBeNull()
+  })
+
+  it('不带目标的跳转不会继承上一次的目标', () => {
+    takeRequestedSection()
+    takeRequestedTarget()
+    requestSectionNow('logs', 'host-9')
+    takeRequestedSection()
+    takeRequestedTarget()
+    requestSectionNow('remote')
+    expect(takeRequestedSection()).toBe('remote')
+    expect(takeRequestedTarget()).toBeNull()
   })
 })

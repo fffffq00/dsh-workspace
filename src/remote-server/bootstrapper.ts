@@ -34,16 +34,24 @@ import {
   installNodeScript,
   installPnpmScript,
   nodeArchOf,
+  parseBinaryProbe,
   parseRuntimeProbe,
   pnpmPluginArgs,
+  RUNTIME_NODE_BIN,
+  runtimeBinaryProbeCommand,
   runtimeProbeCommand,
   withRuntime
 } from './runtime.js'
 import {
   REMOTE_LOCK_DIR,
   REMOTE_LOCK_FILE,
+  REMOTE_LAUNCHER_ERR,
   REMOTE_LOG_FILE,
+  REMOTE_LOG_PATH_HINT,
+  REMOTE_PID_FILE,
   REMOTE_STATE_FILE,
+  detachedLauncherScript,
+  formatHostLogLine,
   isLiveDshProcess,
   parseLaunchInfo,
   parseNodeVersion,
@@ -52,9 +60,12 @@ import {
   probeProcessCommand,
   satisfiesMinNode,
   serializeState,
+  launcherCommand,
+  stripAnsi,
   tailLines,
   type RemoteServerState
 } from './state.js'
+import { tickStepClock, progressOf, type BootstrapProgress, type BootstrapStage, type StepClock } from './progress.js'
 import type { RemoteServerConfig } from './config.js'
 import {
   CREDENTIALS_FILE,
@@ -66,8 +77,8 @@ import {
   patchEntryIds,
   summarizeCredentials
 } from './profile-sync.js'
-import { progressOf, type BootstrapProgress, type BootstrapStage } from './progress.js'
 import { diffPluginSpecs, parseRemoteProfile, stalePlugins } from './plugin-sync.js'
+import { pinToLinkedCommand } from './linked-plugins.js'
 import { pruneBundlesCommand } from './workspace-install.js'
 
 /** 远端 web profile 的 package.json（增量 Diff 与残留清理都读它）。 */
@@ -83,6 +94,14 @@ const REMOTE_WORKSPACE_REGISTRY = `$HOME/.dsh/${WORKSPACE_REGISTRY_FILE}`
 /** 统一取错误文本（避免各处重复写 `error instanceof Error` 三目）。 */
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** 耗时的人类可读形式（安装单个插件时附在日志行尾）。 */
+function formatTook(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '?'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  return `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`
 }
 
 /** 引导结果：可直接交给隧道管理器。 */
@@ -155,6 +174,13 @@ export interface BootstrapOptions {
    * 第一行就复用返回，插件同步整段被跳过 —— 用户看到「已同步」但远端什么都没变。
    */
   skipReuse?: boolean
+  /**
+   * 同步时是否清理「远端有、但不在本次同步清单里」的插件。
+   *
+   * **默认 false**：远端插件由用户在「插件」页独立管理，同步只做增量安装，
+   * 绝不擅自删除远端已有插件或覆盖其启停状态。
+   */
+  pruneStalePlugins?: boolean
   /** 时钟（测试用）。 */
   now?: () => number
   /** 睡眠（测试用，避免真实等待）。 */
@@ -183,8 +209,21 @@ export interface PluginSyncSource {
   files(): Promise<Array<{ path: string; content: string }>>
 }
 
-/** 一次插件同步的结果（前端据此展示「成功 N 个 / 失败 M 个」与原因）。 */
-export interface PluginSyncReport {
+/** 远端日志面板要展示的元信息（正文 + 路径 + 进程状态）。 */
+export interface RemoteLogInfo {
+  /** 日志尾部正文（最近 N 行，原样）。 */
+  text: string
+  /** 日志文件路径（远端，`~` 开头，仅用于展示）。 */
+  path: string
+  /** 远端 dsh web 是否在跑。 */
+  running: boolean
+  /** 在跑时的 PID。 */
+  pid?: number
+  /** 日志文件最后写入时间（`stat` 原始输出，前端原样展示）。 */
+  updatedAt?: string
+}
+
+/** 一次插件同步的结果（前端据此展示「成功 N 个 / 失败 M 个」与原因）。 */export interface PluginSyncReport {
   /** 实际安装成功的包名。 */
   installed: string[]
   /** 失败的包名 → 失败原因（最后几行输出）。 */
@@ -271,12 +310,40 @@ function randomHex(): string {
 export class RemoteServerBootstrapper {
   /** 当前阶段：报错时把它塞进 BootstrapError，前端据此标记失败阶段。 */
   private stage: BootstrapStage = 'check-env'
+  /** 当前步骤的计时（同一段文案反复上报时不重置，见 tickStepClock）。 */
+  private clock: StepClock | undefined
 
-  constructor(private readonly options: BootstrapOptions) {}
+  constructor(private readonly options: BootstrapOptions) {
+    // 默认 false：同步只做增量安装，绝不擅自删除远端已有插件（见 BootstrapOptions.pruneStalePlugins）。
+    this.pruneStale = options.pruneStalePlugins === true
+  }
+
+  /** 是否清理远端残留插件（默认 false，见 BootstrapOptions.pruneStalePlugins）。 */
+  private readonly pruneStale: boolean
 
   private progress(step: string, stage?: BootstrapStage): void {
     if (stage !== undefined) this.stage = stage
-    this.options.onProgress?.(progressOf(this.stage, step))
+    const now = this.options.now?.() ?? Date.now()
+    this.clock = tickStepClock(this.clock, step, now)
+    this.options.onProgress?.({
+      ...progressOf(this.stage, step),
+      elapsedMs: Math.max(0, now - this.clock.startedAt)
+    })
+  }
+
+  /**
+   * 带实时秒数的「单步耗时」：给插件安装这类长命令用。
+   *
+   * `shell.run` 是一次 await，中间没有回调，前端只能干等两分钟看一句不动的文案。
+   * 这里每 `tickMs` 用同一段文案再上报一次，进度条就会显示「已用 37 秒」。
+   * 只做进度上报，不改任何远端状态；返回的 stop 必须在 finally 里调用。
+   */
+  private ticking(text: string, tickMs = 1000): () => void {
+    if (this.options.onProgress === undefined) return () => {}
+    const timer = setInterval(() => this.progress(text), tickMs)
+    // 定时器不能拖住宿主进程退出（Node 的 setInterval 会保持事件循环）。
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+    return () => clearInterval(timer)
   }
 
   /** 幂等引导：复用或拉起，返回端口与 token。 */
@@ -550,13 +617,27 @@ export class RemoteServerBootstrapper {
    */
   private async ensureRuntime(step: (text: string, stage?: BootstrapStage) => void): Promise<void> {
     const shell = this.options.shell
+
+    // ── 第一道：直接问二进制本身 ─────────────────────────────────────────────
+    // 只看「文件在不在 + 能不能跑」，不依赖上次中断可能缺失的 sentinel 标记文件，
+    // 也不去跑 npm / pnpm --version（那要起两个 node 进程，慢且经常超时）。
+    // 两者都通过就直接跳过全部下载 —— 这是「每次连接都提示下载」的根治点。
+    const binaryProbe = await shell.run(withPath(runtimeBinaryProbeCommand()), { timeoutMs: 30_000 })
+    const binaries = parseBinaryProbe(ok(binaryProbe) ? binaryProbe.stdout : '')
+    const nodeVersion = parseNodeVersion(binaries.nodeVersion ?? '')
+    if (binaries.nodeOk && binaries.dshOk && nodeVersion !== undefined && satisfiesMinNode(nodeVersion)) {
+      step(`隔离运行时已就绪（跳过下载）：node ${nodeVersion.join('.')}，dsh ${binaries.dshVersion ?? '?'}`, 'check-env')
+      return
+    }
+
+    // ── 第二道：完整探测（含 npm / pnpm 是否可用）───────────────────────────
     const probe = await shell.run(withPath(runtimeProbeCommand()), { timeoutMs: 30_000 })
     const state = ok(probe) ? parseRuntimeProbe(probe.stdout) : parseRuntimeProbe('')
 
     if (state.nodePresent && state.npmPresent && state.pnpmPresent) {
       const version = parseNodeVersion(state.nodeVersion ?? '')
       if (version !== undefined && satisfiesMinNode(version)) {
-        step(`隔离运行时已就绪（node ${version.join('.')}）`, 'check-env')
+        step(`隔离运行时已就绪（跳过下载）：node ${version.join('.')}`, 'check-env')
         return
       }
       // 版本过低：重装而不是在旧运行时上打补丁，避免半升级状态。
@@ -724,31 +805,50 @@ export class RemoteServerBootstrapper {
 
     const installable = diff.missing
     if (installable.length === 0) {
-      step('远端插件清单已是最新，无需安装', 'sync-plugins')
+      step(`远端插件清单已是最新，无需安装（本地待同步 ${specs.length} 个全部就绪）`, 'sync-plugins')
     } else {
-      step(`需要安装 ${installable.length} 个插件（逐个安装，失败不互相影响）`, 'sync-plugins')
+      step(`需要安装 ${installable.length} 个插件（逐个安装，失败不互相影响）：${installable.map((item) => item.name).join(', ')}`, 'sync-plugins')
       for (const [index, entry] of installable.entries()) {
-        step(`(${index + 1}/${installable.length}) 正在安装 ${entry.target}`, 'sync-plugins')
-        const result = await this.options.shell.run(
-          withPath(withRuntime(withProxy(`${this.dshBin()} plugin --profile web add ${pnpmPluginArgs()} ${shQuote(entry.target)}`, this.options.config.proxy))),
-          { timeoutMs: PLUGIN_INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
-        )
+        const label = `(${index + 1}/${installable.length}) 正在安装 ${entry.name}`
+        // 安装前先报一次（计时归零），安装期间每秒补报一次秒数。
+        step(label, 'sync-plugins')
+        const stopTicking = this.ticking(label)
+        const at = Date.now()
+        let result: ShellResult
+        try {
+          result = await this.options.shell.run(
+            withPath(withRuntime(withProxy(`${this.dshBin()} plugin --profile web add ${pnpmPluginArgs()} ${shQuote(entry.target)}`, this.options.config.proxy))),
+            { timeoutMs: PLUGIN_INSTALL_TIMEOUT_MS, maxBytes: 512 * 1024 }
+          )
+          // 装完后把「指向压缩包 / 临时目录」的依赖统一改写成 link: 持久目录：
+          // 否则那个 tgz 一被清理，pnpm 下次装卸就会把这个包整个剔除（实测踩过）。
+          if (ok(result)) await this.relinkPlugin(entry.name)
+        } finally {
+          stopTicking()
+        }
+        const took = Date.now() - at
         if (ok(result)) {
           report.installed.push(entry.name)
+          // 成功也记一行：事后要回答「什么时候装的、装的是哪个版本、花了多久」。
+          step(`✓ 已安装 ${entry.name}${entry.spec === undefined ? '' : `@${entry.spec}`}（${formatTook(took)}）`, 'sync-plugins')
         } else {
           const reason = tailLines(result.stderr || result.stdout, 5) || '（无输出）'
           report.failed.push({ name: entry.name, reason })
-          step(`插件 ${entry.name} 安装失败（继续安装其余插件）：${reason.split('\n').pop() ?? ''}`, 'sync-plugins')
+          step(`插件 ${entry.name} 安装失败（继续安装其余插件，${formatTook(took)}）：${reason.split('\n').pop() ?? ''}`, 'sync-plugins')
         }
       }
     }
 
-    // 残留清理：远端有、当前白名单里没有的包（典型是历史遗留的 dsh-ops）。
-    const targets = specs.map((entry) => entry.name)
-    const stale = stalePlugins(remote, targets)
-    if (stale.length > 0) {
-      step(`正在清理残留插件：${stale.join(', ')}`, 'sync-plugins')
-      report.removed?.push(...(await this.pruneRemotePlugins(stale, step)))
+    // 残留清理默认**关闭**：远端主机上的插件现在由用户在「插件」页独立管理，
+    // 同步只负责把本地勾了「自动同步」的插件增量推上去，绝不擅自删除远端已有插件
+    // （更不会动用户在那里独立设置的启用 / 禁用状态）。需要清理时显式传 prune: true。
+    if (this.pruneStale) {
+      const targets = specs.map((entry) => entry.name)
+      const stale = stalePlugins(remote, targets)
+      if (stale.length > 0) {
+        step(`正在清理残留插件：${stale.join(', ')}`, 'sync-plugins')
+        report.removed?.push(...(await this.pruneRemotePlugins(stale, step)))
+      }
     }
 
     step(
@@ -767,9 +867,28 @@ export class RemoteServerBootstrapper {
     return report
   }
 
-  /** 读远端 profile 的 package.json 原文（读不到返回空串）。 */
-  private async readRemoteProfileText(): Promise<string> {
+  /**
+   * 把刚装好的插件「固化」到 link: 持久目录。
+   *
+   * `dsh plugin add <tgz>` 会把依赖记成指向临时目录的 `file:`；那个文件一旦消失，
+   * pnpm 下次装卸就会把这个包整个剔除。这里装完立刻复制到
+   * `~/.dsh/linked-plugins/<pkg>` 并改写成 `link:`，从此不再依赖任何压缩包。
+   *
+   * 尽力而为：失败只记 step，不把已成功的安装判成失败（下次同步会再试）。
+   */
+  private async relinkPlugin(name: string): Promise<void> {
     try {
+      const result = await this.options.shell.run(pinToLinkedCommand(name), { timeoutMs: 180_000, maxBytes: 64 * 1024 })
+      if (ok(result) && result.stdout.includes('pinned:')) {
+        this.progress(`已将 ${name} 固化为 link: 安装（远端不再依赖压缩包）`, 'sync-plugins')
+      }
+    } catch {
+      // 固化失败不影响本次安装结论。
+    }
+  }
+
+  /** 读远端 profile 的 package.json 原文（读不到返回空串）。 */
+  private async readRemoteProfileText(): Promise<string> {    try {
       const result = await this.options.shell.run(readFileCommand(REMOTE_PROFILE_PACKAGE), { timeoutMs: 15_000 })
       return ok(result) ? result.stdout : ''
     } catch {
@@ -995,30 +1114,90 @@ export class RemoteServerBootstrapper {
     return 0
   }
 
-  /** 拉起守护进程：脱离终端、日志落盘、stdin 关闭（三者缺一都会让 SSH 通道挂住）。 */
+  /**
+   * 拉起守护进程。
+   *
+   * 不再用 `nohup dsh web … | 过滤器 >> log &`：管道右侧是独立进程，`$!` 拿到的是过滤器，
+   * 且 SSH 断开时 SIGHUP 只送到 nohup 那一个进程，过滤器先死 → dsh web 写管道 SIGPIPE 退出。
+   * 实测报错就是「拉起远端 dsh web 失败（1049741）」，那个数字根本不是 dsh 的 PID。
+   *
+   * 现在交给一个脱离启动器（`detachedLauncherScript`）：它 spawn 出 dsh web（新会话、
+   * stdio 走 pipe），自己按行加时间戳写日志、把真实 pid 写进 pid 文件，然后 unref 退出。
+   * 这里只负责：清日志 → 写分隔标记 → 用隔离运行时的 node 起启动器 → 等 pid 文件出现。
+   */
   private async launch(step: (text: string, stage?: BootstrapStage) => void, port: number, offloadToken: string): Promise<void> {
     const bin = this.dshBin()
-    const portArg = port === 0 ? '' : ` --port ${port}`
+    const banner = formatHostLogLine('SYNC', `拉起远端 dsh web（端口 ${port === 0 ? '自动' : port}）`)
+    const args = ['web', '--no-open', '--host', '127.0.0.1', ...(port === 0 ? [] : ['--port', String(port)])]
+    const launcher = detachedLauncherScript({
+      dshBin: bin,
+      nodeBin: RUNTIME_NODE_BIN,
+      args,
+      logPath: REMOTE_LOG_FILE,
+      pidPath: REMOTE_PID_FILE,
+      banner
+    })
+    // 启动器脚本 Base64 后交给 node -e：绕开 SSH / bash -l -c / heredoc / node -e 四层引号。
+    // 启动器本身是后台跑的，崩溃输出落到 launcher.err —— 失败时宿主会把它读回来。
+    const command = launcherCommand(launcher)
     // 守护进程绝不能带 HTTP_PROXY：它要回环请求自己（插件端点、健康检查），
     // 走代理会绕出去甚至被拒绝。显式 NO_PROXY 兜住继承来的环境变量。
+    //
+    // 注意 pid 可能被 `unref()` 后的启动器异步写出，也可能要等 1~2 秒，
+    // 所以**不能**启动完立刻 cat：改成每 100ms 探一次、最多等 5 秒，且必须是有效数字。
     const script =
       `export NO_PROXY="127.0.0.1,localhost,::1"; export no_proxy="$NO_PROXY"; ` +
       `unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; ` +
       `export DSHWS_OFFLOAD_TOKEN=${shQuote(offloadToken)}; ` +
       `mkdir -p "$HOME/.dsh"; ` +
-      `: > ${REMOTE_LOG_FILE}; ` +
-      // setsid 让进程脱离 SSH 的会话与进程组（SSH 断开时不会被 SIGHUP 带走）；
-      // 极简容器里可能没有 setsid，此时退回 nohup（仍脱离终端，只是留在同一进程组）。
-      `if command -v setsid >/dev/null 2>&1; then ` +
-      `setsid nohup ${bin} web --no-open --host 127.0.0.1${portArg} >> ${REMOTE_LOG_FILE} 2>&1 < /dev/null & ` +
-      `else nohup ${bin} web --no-open --host 127.0.0.1${portArg} >> ${REMOTE_LOG_FILE} 2>&1 < /dev/null & fi; ` +
-      `echo $!`
-    step('正在拉起远端 dsh web（setsid + nohup）…', 'launch')
+      `rm -f ${REMOTE_PID_FILE} ${REMOTE_LAUNCHER_ERR}; ` +
+      `: > ${REMOTE_LAUNCHER_ERR}; ` +
+      `nohup ${RUNTIME_NODE_BIN} -e ${shQuote(command)} >> ${REMOTE_LAUNCHER_ERR} 2>&1 < /dev/null & ` +
+      `i=0; pid=""; ` +
+      `while [ $i -lt 50 ]; do ` +
+      `  i=$((i+1)); ` +
+      `  if [ -s ${REMOTE_PID_FILE} ]; then pid=$(cat ${REMOTE_PID_FILE} 2>/dev/null); ` +
+      `    case "$pid" in ''|*[!0-9]*) pid="" ;; *) if kill -0 "$pid" 2>/dev/null; then break; fi ;; esac; ` +
+      `  fi; ` +
+      `  sleep 0.1; ` +
+      `done; ` +
+      `echo "PID=$pid"`
+    step('正在拉起远端 dsh web（detached 启动器）…', 'launch')
     // 隔离运行时的 PATH 必须带进守护进程：否则 dsh 自己去 spawn node 时找不到解释器。
     const result = await this.options.shell.run(withPath(withRuntime(script)), { timeoutMs: 60_000 })
-    if (!ok(result)) {
-      throw new BootstrapError('拉起远端 dsh web 失败。', tailLines(`${result.stdout}\n${result.stderr}`, 30), [], this.stage)
+    const reported = /PID=(\d+)/.exec(result.stdout)
+    const pid = reported === null ? 0 : Number(reported[1])
+    if (!ok(result) || !Number.isInteger(pid) || pid <= 0) {
+      // 报错必须带证据：启动器自己的 stderr + 最后 20 行远端日志 + 启动命令的 stderr。
+      const launcherErr = await this.readRemoteFile(REMOTE_LAUNCHER_ERR)
+      const tail = await this.tailRemoteLog(20)
+      const detail = [
+        `启动器输出（${REMOTE_LAUNCHER_ERR}）：${launcherErr.trim() || '（空）'}`,
+        `stderr：${result.stderr.trim() || '（空）'}`,
+        tail
+      ]
+        .filter((part) => part.trim() !== '')
+        .join('\n')
+      throw new BootstrapError('拉起远端 dsh web 失败（启动器没有写出有效 PID）。', detail, [], this.stage)
     }
+    step(`远端 dsh web 已启动（pid ${pid}），等待端口就绪…`, 'launch')
+  }
+
+  /** 读一个远端小文件（不存在 / 读失败时返回空串，绝不抛错打断报错流程）。 */
+  private async readRemoteFile(path: string): Promise<string> {
+    const result = await this.options.shell.run(readFileCommand(path), { timeoutMs: 10_000, maxBytes: 64 * 1024 })
+    return ok(result) ? result.stdout : ''
+  }
+
+  /** 读远端日志最后 N 行（失败时返回可读说明，绝不抛错打断报错流程）。 */
+  private async tailRemoteLog(lines: number): Promise<string> {
+    const result = await this.options.shell.run(
+      withPath(`tail -n ${Math.max(1, Math.min(200, lines))} ${REMOTE_LOG_FILE} 2>/dev/null`),
+      { timeoutMs: 10_000, maxBytes: 128 * 1024 }
+    )
+    if (!ok(result)) return `远端日志读取失败：${result.stderr.trim() || '（无输出）'}`
+    const text = result.stdout.trim()
+    return text === '' ? '（远端日志为空）' : `远端日志最后 ${lines} 行：\n${text}`
   }
 
   /**
@@ -1095,12 +1274,64 @@ export class RemoteServerBootstrapper {
 
   /** 读远端日志尾部（「查看远端日志」）。 */
   async logs(lines = 200): Promise<string> {
-    const result = await this.options.shell.run(
-      withPath(`tail -n ${Math.max(1, Math.min(2000, lines))} ${REMOTE_LOG_FILE} 2>/dev/null`),
-      { timeoutMs: 15_000, maxBytes: 512 * 1024 }
-    )
-    return ok(result) ? result.stdout : tailLines(`${result.stderr}`, 30)
+    const info = await this.logsWithInfo(lines)
+    return info.text
   }
+
+  /**
+   * 读远端日志尾部，并带上「面板头部」需要的元信息。
+   *
+   * 用户点开日志时最常问的两件事是「这是哪个文件」「现在还在跑吗」，
+   * 所以一次往返把路径、最后更新时间、进程状态与 PID 一起拿回来：
+   * `tail` 给正文，`stat` 给最后写入时刻，`pgrep` 给存活与 PID。
+   * 任何一步失败都只降级对应字段，绝不让日志面板整个空掉。
+   */
+  async logsWithInfo(lines = 200): Promise<RemoteLogInfo> {
+    const count = Math.max(1, Math.min(2000, lines))
+    const path = REMOTE_LOG_PATH_HINT
+    // 三个探测合成一条脚本，省一次 SSH 往返；每行都有固定前缀便于解析。
+    const script =
+      `printf 'PATH=%s\\n' ${shQuote(path)}; ` +
+      `tail -n ${count} ${REMOTE_LOG_FILE} 2>/dev/null; ` +
+      `printf '\\n--META--\\n'; ` +
+      `if [ -f ${REMOTE_LOG_FILE} ]; then ` +
+      `stat -c 'MTIME=%y' ${REMOTE_LOG_FILE} 2>/dev/null || stat -f 'MTIME=%Sm' ${REMOTE_LOG_FILE} 2>/dev/null || true; ` +
+      `fi; ` +
+      `PID=$(pgrep -f -- 'dsh web --no-open' 2>/dev/null | head -1); ` +
+      `if [ -n "$PID" ]; then printf 'PID=%s\\n' "$PID"; else printf 'PID=\\n'; fi`
+    const result = await this.options.shell.run(withPath(script), { timeoutMs: 15_000, maxBytes: 512 * 1024 })
+    if (!ok(result)) {
+      return { text: tailLines(`${result.stderr}`, 30), path, running: false }
+    }
+    const [body, meta = ''] = splitOnce(result.stdout, '\n--META--\n')
+    const metaLines = meta.split('\n')
+    const mtime = metaLines.find((line) => line.startsWith('MTIME='))?.slice('MTIME='.length).trim()
+    const pidText = metaLines.find((line) => line.startsWith('PID='))?.slice('PID='.length).trim()
+    const pid = pidText !== undefined && pidText !== '' ? Number(pidText) : undefined
+    const text = stripAnsi(
+      body
+        .split('\n')
+        .filter((line) => !line.startsWith('PATH='))
+        .join('\n')
+        // 正文与 `--META--` 之间那个换行是为了让 meta 独占一行，不属于日志。
+        .replace(/^\n+/, '')
+        .replace(/\n$/, '')
+    )
+    return {
+      text,
+      path,
+      running: Number.isInteger(pid) && (pid as number) > 0,
+      ...(Number.isInteger(pid) && (pid as number) > 0 ? { pid } : {}),
+      ...(mtime !== undefined && mtime !== '' ? { updatedAt: mtime } : {})
+    }
+  }
+}
+
+/** 按第一个分隔符切两段（日志正文里可能再次出现该串，所以不能 split 后取数组）。 */
+function splitOnce(text: string, separator: string): [string, string?] {
+  const index = text.indexOf(separator)
+  if (index === -1) return [text]
+  return [text.slice(0, index), text.slice(index + separator.length)]
 }
 
 /** 供测试直接调用的命令构造器。 */

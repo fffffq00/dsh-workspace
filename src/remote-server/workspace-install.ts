@@ -17,6 +17,7 @@ import type { Readable } from 'node:stream'
 import { shQuote, ok, withPath, withProxy, type RemoteShell } from './shell.js'
 import { withRuntime, pnpmPluginArgs } from './runtime.js'
 import { SELF_PACKAGE } from './plugin-sync.js'
+import { linkInstallFromTarball, linkedSpec } from './linked-plugins.js'
 import type { WorkspaceInstallSource } from './config.js'
 
 /** 远端暂存目录（放上传的 tarball）。 */
@@ -223,10 +224,15 @@ export interface InstallResult {
 
 /**
  * 在远端安装本插件（幂等：已装同版本时 dsh plugin add 会直接复用）。
+ *
+ * **tarball 来源走 `link:` 流程**（见 linked-plugins.ts 的说明）：
+ * 上传 → 解压到 `~/.dsh/linked-plugins/<pkg>` → 立即删掉 .tgz → `link:` 关联。
+ * 这样远端不再有任何 `.tgz`，pnpm 后续装卸不会因为压缩包消失而把本插件连带剔除。
  */
 export async function installWorkspaceOnRemote(options: InstallWorkspaceOptions): Promise<InstallResult> {
   const step = (text: string): void => options.onProgress?.(text)
   const source = options.source
+  const bin = options.dshBin === undefined ? `"$HOME/.dsh/dsh-workspace/npm/bin/dsh"` : shQuote(options.dshBin)
   let spec: string
   if (source.kind === 'tarball') {
     if (options.upload === undefined) throw new Error('tarball 安装需要提供上传器')
@@ -238,23 +244,27 @@ export async function installWorkspaceOnRemote(options: InstallWorkspaceOptions)
     step(`打包完成：${packed.name}（${(packed.size / 1024 / 1024).toFixed(1)} MB），正在上传…`)
     const remotePath = await options.upload(packed.file, packed.name)
     step(`已上传到远端：${remotePath}`)
-    spec = remotePath
-  } else if (source.kind === 'git') {
-    spec = source.url
+    // 解压到持久目录 + 立即删 tgz + link: 关联（远端不留压缩包）。
+    const linked = await linkInstallFromTarball(options.shell, bin, {
+      tarballPath: remotePath,
+      packageName: SELF_PACKAGE,
+      ...(options.proxy === undefined ? {} : { proxy: options.proxy }),
+      onStep: step
+    })
+    if (!linked.ok) throw new Error(`远端安装 dsh-workspace 失败：${linked.reason ?? '未知原因'}`)
+    spec = linkedSpec(SELF_PACKAGE)
   } else {
-    spec = source.spec
-  }
-  const bin = options.dshBin === undefined ? `"$HOME/.dsh/dsh-workspace/npm/bin/dsh"` : shQuote(options.dshBin)
-  // pnpmPluginArgs：store 必须指向隔离运行时那一份（否则 ERR_PNPM_UNEXPECTED_STORE），
-  // 并放行 ssh2 的原生构建脚本（否则 ERR_PNPM_IGNORED_BUILDS 让整条命令失败）。
-  const command = withPath(
-    withRuntime(withProxy(`${bin} plugin --profile web add ${pnpmPluginArgs()} ${shQuote(spec)}`, options.proxy))
-  )
-  step('正在远端安装 dsh-workspace…')
-  const result = await options.shell.run(command, { timeoutMs: 600_000, maxBytes: 512 * 1024 })
-  if (!ok(result)) {
-    const tail = `${result.stdout}\n${result.stderr}`.trim().split('\n').slice(-20).join('\n')
-    throw new Error(`远端安装 dsh-workspace 失败：\n${tail}`)
+    // git / npm 来源：pnpm 自己解析，不需要 link: 中转。
+    spec = source.kind === 'git' ? source.url : source.spec
+    // pnpmPluginArgs：store 必须指向隔离运行时那一份（否则 ERR_PNPM_UNEXPECTED_STORE），
+    // 并放行 ssh2 的原生构建脚本（否则 ERR_PNPM_IGNORED_BUILDS 让整条命令失败）。
+    const command = withPath(withRuntime(withProxy(`${bin} plugin --profile web add ${pnpmPluginArgs()} ${shQuote(spec)}`, options.proxy)))
+    step('正在远端安装 dsh-workspace…')
+    const result = await options.shell.run(command, { timeoutMs: 600_000, maxBytes: 512 * 1024 })
+    if (!ok(result)) {
+      const tail = `${result.stdout}\n${result.stderr}`.trim().split('\n').slice(-20).join('\n')
+      throw new Error(`远端安装 dsh-workspace 失败：\n${tail}`)
+    }
   }
   // 装上了还不算生效：profile 只加载 dsh.profile.bundles 里列出的包。
   // 不补这一步，端点永远 404（详见 registerBundleCommand 的注释）。

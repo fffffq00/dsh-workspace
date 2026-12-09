@@ -58,35 +58,36 @@ describe('pluginListOf', () => {
   })
 })
 
-describe('白名单语义', () => {
+describe('同步清单的并集语义', () => {
   const base = { enabled: true, submode: 'tool-offload' as const }
+  const available = ['dsh-code-index', 'dsh-code-graph', 'dsh-free-search']
+  const defaults = ['dsh-free-search']
 
-  it('未设置白名单 = 全部允许（老配置零影响）', () => {
+  it('未保存额外勾选 = 本地自动同步清单', () => {
     const config = normalizeServerConfig(base)
-    expect(config).toBeDefined()
-    expect(pluginInWhitelist(config, 'dsh-code-index')).toBe(true)
-    expect(filterByWhitelist(config, ['a', 'b'])).toEqual(['a', 'b'])
+    expect(pluginInWhitelist(config, 'dsh-code-index', defaults, available)).toBe(true)
+    expect(pluginInWhitelist(config, 'dsh-free-search', defaults, available)).toBe(false)
+    expect(filterByWhitelist(config, ['dsh-free-search', 'dsh-code-index'], defaults, available)).toEqual(['dsh-code-index'])
   })
 
-  it('空白名单 = 一个都不同步', () => {
-    const config = normalizeServerConfig({ ...base, syncPlugins: [] })
-    expect(config?.syncPlugins).toEqual([])
-    expect(pluginInWhitelist(config, 'dsh-code-index')).toBe(false)
-    expect(filterByWhitelist(config, ['a', 'b'])).toEqual([])
+  it('额外勾选可以把本地关掉自动同步的插件补回来', () => {
+    const config = normalizeServerConfig({ ...base, syncPlugins: ['dsh-free-search'] })
+    expect(pluginInWhitelist(config, 'dsh-free-search', defaults, available)).toBe(true)
+    expect(pluginInWhitelist(config, 'dsh-code-index', defaults, available)).toBe(true)
+    expect(pluginInWhitelist(config, 'dsh-code-graph', defaults, available)).toBe(true)
   })
 
-  it('白名单内外的判定', () => {
-    const config = normalizeServerConfig({ ...base, syncPlugins: ['dsh-code-index'] })
-    expect(pluginInWhitelist(config, 'dsh-code-index')).toBe(true)
-    expect(pluginInWhitelist(config, 'dsh-code-graph')).toBe(false)
-    expect(filterByWhitelist(config, ['dsh-code-graph', 'dsh-code-index'])).toEqual(['dsh-code-index'])
+  it('额外勾选不会把本地自动同步的插件挤掉', () => {
+    const config = normalizeServerConfig({ ...base, syncPlugins: ['only-extra'] })
+    expect(filterByWhitelist(config, available, defaults, available)).toEqual(['dsh-code-index', 'dsh-code-graph'])
   })
 
-  it('序列化往返保持 undefined / [] 的区别', () => {
+  it('空额外勾选不写回文件（空数组 = 没有额外项）', () => {
     const none = normalizeServerConfig(base)
     expect(serializeServerConfig(none)).not.toHaveProperty('syncPlugins')
     const empty = normalizeServerConfig({ ...base, syncPlugins: [] })
-    expect(serializeServerConfig(empty)).toMatchObject({ syncPlugins: [] })
+    expect(empty?.syncPlugins).toEqual([])
+    expect(serializeServerConfig(empty)).not.toHaveProperty('syncPlugins')
   })
 })
 

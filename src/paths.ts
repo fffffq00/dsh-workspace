@@ -50,6 +50,11 @@ export function terminalsFile(): string {
   return path.join(pluginRoot(), 'terminals.json')
 }
 
+/** 连接日志落盘目录（按天滚动的 `connection-YYYY-MM-DD.log`）。 */
+export function logsDir(): string {
+  return path.join(pluginRoot(), 'logs')
+}
+
 /** 把任意字符串压成可安全用作目录名的形式。 */
 export function safeSegment(input: string): string {
   const cleaned = input.replace(/[^a-zA-Z0-9._-]/g, '_')

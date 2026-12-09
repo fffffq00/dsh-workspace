@@ -14,6 +14,7 @@ import {
   type PluginSyncSource,
   type ProfileSyncReport,
   type ProfileSyncSource,
+  type RemoteLogInfo,
   type WorkspaceRegisterReport,
   type WorkspaceRegistrationTarget
 } from './bootstrapper.js'
@@ -21,7 +22,10 @@ import { hostKeyOf, type RemoteServerConfig } from './config.js'
 import type { RemoteShell } from './shell.js'
 import { TunnelManager, type TunnelDialer, type TunnelPhase } from './tunnel-manager.js'
 import { mergeProgress, progressOf, type BootstrapProgress, type BootstrapStage } from './progress.js'
-import type { RemoteServerState } from './state.js'
+import { formatHostLogLine, type RemoteServerState } from './state.js'
+import { randomUUID } from 'node:crypto'
+
+export type { RemoteLogInfo } from './bootstrapper.js'
 
 /** 前端看到的状态（比隧道状态多一层「引导」语义）。 */
 export type ServerPhase = 'idle' | 'bootstrapping' | 'connecting' | 'ready' | 'reconnecting' | 'error'
@@ -57,6 +61,13 @@ export interface ServerStatus {
   workspace?: WorkspaceRegisterReport
 }
 
+/** 连接日志的可选元信息（耗时 / 关联 id / 结构化字段）。 */
+export interface LogMeta {
+  durationMs?: number
+  opId?: string
+  extra?: Record<string, unknown>
+}
+
 export interface RemoteServerServiceDeps {
   /** 取某主机的 shell（引导用）。 */
   shellFor(hostId: string): RemoteShell
@@ -78,7 +89,13 @@ export interface RemoteServerServiceDeps {
   /** 在远端安装本插件（宿主实现：npm pack + SFTP 上传）。不传 = 跳过。 */
   /** 返回 true 表示本次真的安装了（而非已装跳过），引导器据此决定是否重启远端进程。 */
   installWorkspace?(hostId: string, step: (text: string) => void): Promise<boolean | void>
-  log?(hostId: string, message: string, detail?: string): void
+  /**
+   * 写一行连接日志。
+   *
+   * @param detail 附加正文（多行缩进展示）
+   * @param meta 耗时 / 关联 id / 结构化字段（可选，用于把一次操作的多行归组与计时）
+   */
+  log?(hostId: string, message: string, detail?: string, meta?: LogMeta): void
   onStatus?(status: ServerStatus): void
   /** 测试注入。 */
   createBootstrapper?(options: ConstructorParameters<typeof RemoteServerBootstrapper>[0]): RemoteServerBootstrapper
@@ -107,6 +124,17 @@ interface Entry {
 /** 引导 + 隧道编排。 */
 export class RemoteServerService {
   private readonly entries = new Map<string, Entry>()
+  /** 每条主机最近一次落进连接日志的进度文案（去重，避免等日志时刷屏）。 */
+  private readonly lastLoggedStep = new Map<string, string>()
+  /**
+   * 每台主机在飞的引导队列（hostId → 队尾）。
+   *
+   * 服务本身已按 hostKey 合并同一主机的 `ensure`，但「重启」「立即同步」「插件页读工具清单」
+   * 等入口会各自起一条引导流程；几条流程同时跑时会同时经 SSH 探测、装包、拉进程，
+   * 在容器主机上叠加成一次握手风暴。这里把同一主机的引导串成队列：后一条等前一条结束
+   * （成功或失败）再开始。
+   */
+  private readonly bootQueue = new Map<string, Promise<void>>()
   private readonly tunnels: TunnelManager
   private disposed = false
 
@@ -137,7 +165,15 @@ export class RemoteServerService {
         },
         ...(deps.log === undefined
           ? {}
-          : { log: (message: string) => deps.log?.('', message) })
+          : {
+              log: (message: string, detail?: string, meta?: LogMeta) => {
+                // 隧道日志原本把 hostId 写成空串（系统级），主机过滤时看不到。
+                // 这里从消息里的 hostKey 反查 hostId，让「按主机看日志」能覆盖隧道事件。
+                const hostKey = /（([^）]+@[^）]+)）/.exec(message)?.[1]
+                const hostId = hostKey === undefined ? '' : (this.entries.get(hostKey)?.hostId ?? '')
+                deps.log?.(hostId, message, detail, meta)
+              }
+            })
       })
   }
 
@@ -192,7 +228,8 @@ export class RemoteServerService {
         : {
             progress: entry.progress.progress,
             stage: entry.progress.stage,
-            ...(entry.progress.detail === undefined ? {} : { detail: entry.progress.detail })
+            ...(entry.progress.detail === undefined ? {} : { detail: entry.progress.detail }),
+            ...(entry.progress.elapsedMs === undefined ? {} : { elapsedMs: entry.progress.elapsedMs })
           }),
       ...(entry.errorStage === undefined ? {} : { errorStage: entry.errorStage }),
       ...(entry.config.proxy === undefined ? {} : { proxy: entry.config.proxy }),
@@ -243,7 +280,7 @@ export class RemoteServerService {
         ...(result.offloadToken === undefined ? {} : { offloadToken: result.offloadToken })
       }
     }
-    const attempt = this.bootstrapAndTunnel(entry)
+    const attempt = this.serializedEnsure(entry)
     entry.pending = attempt
     try {
       const result = await attempt
@@ -255,6 +292,42 @@ export class RemoteServerService {
       }
     } finally {
       if (entry.pending === attempt) entry.pending = undefined
+    }
+  }
+
+  /**
+   * 同一主机同一时刻只跑一条引导流程；排队期间如果前一条已经把主机带到 ready，
+   * 后一条直接复用结果，不再重复拨号。
+   */
+  private async serializedEnsure(entry: Entry): Promise<BootstrapResult & { localPort: number }> {
+    const hostId = entry.hostId
+    const previous = this.bootQueue.get(hostId)
+    const run = (previous === undefined ? Promise.resolve() : previous).then(async () => {
+      if (entry.phase === 'ready' && entry.localPort !== undefined && entry.remotePort !== undefined && entry.token !== undefined) {
+        return {
+          remotePort: entry.remotePort,
+          token: entry.token,
+          localPort: entry.localPort,
+          pid: 0,
+          reused: true,
+          steps: [],
+          ...(entry.offloadToken === undefined ? {} : { offloadToken: entry.offloadToken }),
+          ...(entry.profile === undefined ? {} : { profile: entry.profile }),
+          ...(entry.workspace === undefined ? {} : { workspace: entry.workspace })
+        }
+      }
+      return await this.bootstrapAndTunnel(entry)
+    })
+    const settled = run.then(
+      () => undefined,
+      () => undefined
+    )
+    this.bootQueue.set(hostId, settled)
+    try {
+      return await run
+    } finally {
+      // 只有自己还是队尾时才清理，别把后来者的排队信息抹掉。
+      if (this.bootQueue.get(hostId) === settled) this.bootQueue.delete(hostId)
     }
   }
 
@@ -334,16 +407,40 @@ export class RemoteServerService {
   }
 
   private makeBootstrapper(entry: Entry, extra: { skipReuse?: boolean } = {}): RemoteServerBootstrapper {
+    // 每次引导一个 opId：前端可以把这次引导的所有日志行归成一组。
+    const opId = randomUUID()
+    const startedAt = Date.now()
+    let lastText: string | undefined
+    let lastAt = startedAt
     const options: ConstructorParameters<typeof RemoteServerBootstrapper>[0] = {
       hostKey: entry.hostKey,
       config: entry.config,
       shell: this.deps.shellFor(entry.hostId),
       onProgress: (progress) => {
         this.applyProgress(entry, progress)
-        // 同步写一份到连接日志：前端「插件」页的 1s 轮询与「连接日志」面板都读它，
+        // 进度同时写一份到连接日志：前端「插件」页的 1s 轮询与「连接日志」面板都读它，
         // 否则用户点「立即同步」只看到按钮转圈，完全不知道卡在哪一步。
         if (progress.detail !== undefined && progress.detail !== '') {
-          this.deps.log?.(entry.hostId, progress.detail)
+          // 同一段文案会被反复上报（等日志时每 250ms 一次），只在文案变化时落一行日志，
+          // 否则连接日志会被「等待远端 dsh 就绪」刷屏。
+          if (progress.detail !== this.lastLoggedStep.get(entry.hostKey)) {
+            this.lastLoggedStep.set(entry.hostKey, progress.detail)
+            const now = Date.now()
+            // 上一步的耗时 = 从上一行日志到这一行的时间（引导各阶段的真实节奏）。
+            const durationMs = lastText === undefined ? undefined : now - lastAt
+            this.deps.log?.(
+              entry.hostId,
+              progress.detail,
+              undefined,
+              {
+                ...(durationMs === undefined ? {} : { durationMs }),
+                opId,
+                extra: { stage: progress.stage, progress: progress.progress }
+              }
+            )
+            lastText = progress.detail
+            lastAt = now
+          }
         }
       },
       ...(extra.skipReuse === true ? { skipReuse: true } : {}),
@@ -418,6 +515,12 @@ export class RemoteServerService {
     return await this.makeBootstrapper(entry).logs(lines)
   }
 
+  /** 日志尾部 + 面板头部元信息（路径 / 进程状态 / PID / 最后写入时间）。 */
+  async logInfo(hostId: string, hostKey: string, config: RemoteServerConfig, lines = 200): Promise<RemoteLogInfo> {
+    const entry = this.entryOf(hostId, hostKey, config)
+    return await this.makeBootstrapper(entry).logsWithInfo(lines)
+  }
+
   /**
    * 立即同步插件。
    *
@@ -443,7 +546,18 @@ export class RemoteServerService {
     entry.progress = progressOf('sync-plugins', '正在同步远端插件…')
     entry.step = '正在同步远端插件…'
     this.emit(entry)
-    this.deps.log?.(hostId, '开始同步远端插件')
+    // 新的一轮同步：允许同样的文案再落一次日志。
+    this.lastLoggedStep.delete(hostKey)
+    const opId = randomUUID()
+    const startedAt = Date.now()
+    // 先把「这次要装什么」记下来：事后排查「为什么没装上 X」时，第一眼看的就是这份清单。
+    let wanted: string[] = []
+    try {
+      wanted = await source.packages()
+    } catch {
+      wanted = []
+    }
+    this.logSync(hostId, '开始同步远端插件', { opId, extra: { wanted } })
     // skipReuse：用户显式点了「立即同步插件」，不能因为远端实例健康就整段跳过同步。
     const bootstrapper = this.makeBootstrapper({ ...entry, config: { ...config, autoSyncPlugins: true } }, { skipReuse: true })
     let failure: string | undefined
@@ -460,7 +574,7 @@ export class RemoteServerService {
       entry.workspace = result.workspace ?? entry.workspace
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error)
-      this.deps.log?.(hostId, `插件同步失败：${failure}`, error instanceof Error ? error.stack : undefined)
+      this.logSync(hostId, `插件同步失败：${failure}`, { opId })
       if (error instanceof BootstrapError && error.detail !== undefined) entry.logTail = error.detail
       if (error instanceof BootstrapError && error.stage !== undefined) entry.errorStage = error.stage
     }
@@ -469,6 +583,7 @@ export class RemoteServerService {
     const target = remotePort ?? entry.remotePort
     let tunnelError: string | undefined
     if (target !== undefined) {
+      const tunnelAt = Date.now()
       try {
         entry.step = '正在重建 SSH 隧道…'
         this.applyProgress(entry, progressOf('tunnel', `127.0.0.1 → 127.0.0.1:${target}`))
@@ -476,8 +591,13 @@ export class RemoteServerService {
         entry.phase = 'ready'
         entry.step = undefined
         this.applyProgress(entry, progressOf('ready', `${entry.localPort} → ${target}`))
+        this.logSync(hostId, `SSH 隧道已重建（本地 ${entry.localPort} → 远端 ${target}）`, {
+          opId,
+          durationMs: Date.now() - tunnelAt
+        })
       } catch (error) {
         tunnelError = error instanceof Error ? error.message : String(error)
+        this.logSync(hostId, `SSH 隧道重建失败：${tunnelError}`, { opId, durationMs: Date.now() - tunnelAt })
       }
     }
 
@@ -489,7 +609,11 @@ export class RemoteServerService {
       entry.errorStage = entry.errorStage ?? entry.progress?.stage
       entry.progress = progressOf('error', problem)
       this.emit(entry)
-      this.deps.log?.(hostId, `插件同步未完成：${problem}`)
+      this.logSync(hostId, `插件同步未完成：${problem}`, {
+        opId,
+        durationMs: Date.now() - startedAt,
+        extra: { wanted, installed: report?.installed ?? [], failed: report?.failed ?? [] }
+      })
       const suffix = tunnelError === undefined ? '' : `（隧道恢复失败：${tunnelError}）`
       return { ok: false, step: `插件同步失败：${failure ?? '未知原因'}${suffix}`, ...(report === undefined ? {} : { plugins: report }) }
     }
@@ -497,12 +621,35 @@ export class RemoteServerService {
     const failed = report?.failed.length ?? 0
     const installed = report?.installed.length ?? 0
     const skipped = report?.skipped.length ?? 0
+    const upToDate = report?.upToDate?.length ?? 0
     const parts = [`成功 ${installed} 个`]
+    if (upToDate > 0) parts.push(`已是最新 ${upToDate} 个`)
     if (failed > 0) parts.push(`失败 ${failed} 个（${report?.failed.map((item) => item.name).join(', ') ?? ''}）`)
     if (skipped > 0) parts.push(`跳过本机路径 ${skipped} 个`)
     const step = `插件同步完成：${parts.join('，')}（远端端口 ${entry.remotePort ?? '?'}）`
-    this.deps.log?.(hostId, step)
+    this.logSync(hostId, step, {
+      opId,
+      durationMs: Date.now() - startedAt,
+      extra: {
+        wanted,
+        installed: report?.installed ?? [],
+        upToDate: report?.upToDate ?? [],
+        skipped: report?.skipped ?? [],
+        failed: report?.failed ?? []
+      }
+    })
     return { ok: failed === 0, step, ...(report === undefined ? {} : { plugins: report }) }
+  }
+
+  /**
+   * 写一行同步日志（`[SYNC] …`）。
+   *
+   * 时间戳由连接日志自己加（内存与落盘各一份，都是本地时间），这里不再手写前缀 ——
+   * 否则会变成 `[时间] [INFO] [sync-plugins] [h] [时间] [SYNC] …` 的重复时间戳。
+   * 引导过程中的每一行进度由 bootstrapper 的 onProgress 负责，这里只管同步流程的起止与结论。
+   */
+  private logSync(hostId: string, text: string, meta?: LogMeta): void {
+    this.deps.log?.(hostId, `[SYNC] ${text}`, undefined, meta)
   }
 
   /** 断开某台主机的隧道（保留远端进程与已记住的端口；下次进入会自动重连）。 */
@@ -526,7 +673,13 @@ export class RemoteServerService {
     this.disposed = true
     await this.tunnels.dispose()
     this.entries.clear()
+    this.bootQueue.clear()
   }
+}
+
+/** 主机是否处于「已连上」状态：只有这个状态才值得让后台轮询继续打远端。 */
+export function isHostConnected(phase: ServerPhase | undefined): boolean {
+  return phase === 'ready'
 }
 
 function mapTunnelPhase(phase: TunnelPhase, current: ServerPhase): ServerPhase {

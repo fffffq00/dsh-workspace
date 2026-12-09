@@ -62,7 +62,7 @@ export interface TunnelManagerOptions {
   /** 最大重连尝试次数（超过进入 error，等待用户手动重试）。 */
   maxReconnectAttempts?: number
   onStatus?(status: TunnelStatus): void
-  log?(message: string, detail?: string): void
+  log?(message: string, detail?: string, meta?: { durationMs?: number; extra?: Record<string, unknown> }): void
 }
 
 interface Entry {
@@ -244,6 +244,7 @@ export class TunnelManager {
 
   private async doRebuild(entry: Entry, first: boolean): Promise<number> {
     if (entry.disposed) throw new Error('隧道已关闭。')
+    const startedAt = Date.now()
     this.setPhase(entry, first ? 'connecting' : 'reconnecting')
     const preferred = entry.localPort ?? 0
     let listener: TunnelListener
@@ -267,6 +268,15 @@ export class TunnelManager {
     entry.attempts = 0
     this.setPhase(entry, 'ready', { localPort: listener.port, lastError: undefined })
     this.startHealthCheck(entry)
+    // 隧道是「页面能不能打开」的唯一开关：建立成功必须留一条（含端口与耗时）。
+    this.options.log?.(
+      `SSH 隧道就绪：127.0.0.1:${listener.port} → 远端 127.0.0.1:${entry.remotePort}（${entry.hostKey}）`,
+      undefined,
+      {
+        durationMs: Date.now() - startedAt,
+        extra: { localPort: listener.port, remotePort: entry.remotePort, hostKey: entry.hostKey }
+      }
+    )
     return listener.port
   }
 

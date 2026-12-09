@@ -26,8 +26,11 @@ const POLL_MS = 1500
 export interface GlobalServerStatusProps {
   t: Translate
   api: WorkspaceApi
-  /** 「查看详情」：切到远程工作区页面的远端服务分区。 */
-  onDetails(): void
+  /**
+   * 「查看详情」：切到远程工作区页面的远端服务分区。
+   * 带上 hostId —— 用户要看的是**这一台**主机卡在哪，而不是页面默认选中的那台。
+   */
+  onDetails(hostId?: string): void
 }
 
 export function GlobalServerStatus(props: GlobalServerStatusProps) {
@@ -96,7 +99,7 @@ export function GlobalServerStatus(props: GlobalServerStatusProps) {
         <ServerProgress t={t} status={target as ProgressLike} compact />
       </div>
       <div className="dshws-global-rs-actions">
-        <Button size="sm" variant="ghost" onClick={props.onDetails}>
+        <Button size="sm" variant="ghost" onClick={() => props.onDetails(target.hostId)}>
           {t('rs.banner.action')}
         </Button>
       </div>

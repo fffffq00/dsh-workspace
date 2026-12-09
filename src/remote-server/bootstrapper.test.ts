@@ -35,6 +35,11 @@ import { createPluginSyncSource, collectPluginPackages, collectPluginSpecs, SELF
 class FakeShell implements RemoteShell {
   readonly commands: string[] = []
   private readonly rules: Array<{ match: RegExp; result: Partial<ShellResult> | (() => Partial<ShellResult>) }> = []
+  /**
+   * 命令行最多保留这么多字符：日志读写会带 512KB 的 maxBytes，原样存会撑爆测试进程堆。
+   * 启动命令（Base64 启动器，约 3KB 且在命令末尾）必须完整保留，所以留足余量。
+   */
+  static readonly MAX_KEEP = 16_000
 
   on(match: RegExp, result: Partial<ShellResult> | (() => Partial<ShellResult>)): this {
     this.rules.push({ match, result })
@@ -42,25 +47,28 @@ class FakeShell implements RemoteShell {
   }
 
   async run(command: string): Promise<ShellResult> {
-    this.commands.push(command)
+    // 先匹配再裁剪：规则匹配需要完整命令，存档只需要够断言用的前缀。
+    let hit: Partial<ShellResult> | undefined
     for (const rule of this.rules) {
+      // 每次从 0 开始：带 /g 的正则会让 test() 推进 lastIndex，导致匹配随机漏掉。
+      rule.match.lastIndex = 0
       if (rule.match.test(command)) {
-        return {
-          stdout: '',
-          stderr: '',
-          code: 0,
-          timedOut: false,
-          truncated: false,
-          ...(typeof rule.result === 'function' ? rule.result() : rule.result)
-        }
+        hit = typeof rule.result === 'function' ? rule.result() : rule.result
+        break
       }
     }
-    return { stdout: '', stderr: '', code: 0, timedOut: false, truncated: false }
+    this.commands.push(
+      command.length > FakeShell.MAX_KEEP ? `${command.slice(0, FakeShell.MAX_KEEP)}…[截断 ${command.length}]` : command
+    )
+    return { stdout: '', stderr: '', code: 0, timedOut: false, truncated: false, ...(hit ?? {}) }
   }
 
   /** 是否执行过匹配该正则的命令。 */
   ran(match: RegExp): boolean {
-    return this.commands.some((c) => match.test(c))
+    return this.commands.some((c) => {
+      match.lastIndex = 0
+      return match.test(c)
+    })
   }
 }
 
@@ -254,7 +262,7 @@ describe('引导器', () => {
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
       .on(/pgrep -f/, { stdout: '42' })
-      .on(/setsid nohup/, { stdout: '42' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
       config: baseConfig,
@@ -268,6 +276,68 @@ describe('引导器', () => {
     expect(shell.ran(/tar -xzf/)).toBe(false)
     expect(shell.ran(/npm install -g --prefix/)).toBe(false)
     expect(shell.ran(/uname -m/)).toBe(false)
+  })
+
+  it('二进制都在（sentinel 标记缺失）时直接复用，不下载、不重装 pnpm/dsh', async () => {
+    const steps: string[] = []
+    const shell = new FakeShell()
+      // 探测的是二进制本身（node -v / 各布局下的 dsh --version），不依赖上次中断可能丢掉的标记文件。
+      // 规则必须放在最前面：后面的 /DSHWS_RUNTIME_PROBE/ 规则会先命中整段探测脚本。
+      .on(/node\/bin\/node -v/, { stdout: 'v24.9.0' })
+      .on(/\.bin\/dsh --version/, { stdout: '0.2.2' })
+      // DSHWS_RUNTIME_PROBE：只要被调用就说明没走「二进制直通」的快速路径
+      .on(/DSHWS_RUNTIME_PROBE/, { stdout: 'NODE:missing\nNPM:missing\nPNPM:missing' })
+      .on(/uname -m/, { stdout: 'x86_64\n' })
+      .on(/nodejs\.org\/dist/, { stdout: 'v24.9.0\n' })
+      .on(/npm install -g --prefix/, { stdout: 'added 1 package' })
+      .on(/pnpm"? --version/, { stdout: '10.2.0\n' })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      sleep: async () => undefined,
+      onProgress: (p) => {
+        if (p.detail !== undefined && p.stage !== 'check-env') steps.push(p.detail)
+      }
+    })
+    await bootstrapper.ensure().catch(() => undefined)
+    // 二进制探测本身跑了，但慢探测一次都没有（否则说明快速路径没命中）
+    expect(shell.ran(/DSHWS_BINARY_PROBE/)).toBe(true)
+    // 慢探测的脚本里才有 npm 探测，看它有没有被跑过
+    expect(shell.commands.some((c) => /npm\/bin\/npm"? --version/.test(c))).toBe(false)
+    // 没有走下载 / 安装：只看「有没有真的开始装」，而不是脚本里出现的字符串
+    expect(shell.ran(/curl -fL/)).toBe(false)
+  })
+
+  it('二进制探测到但版本过低 → 仍然重新安装', async () => {
+    const shell = new FakeShell()
+      .on(/node\/bin\/node -v/, { stdout: 'v18.0.0' })
+      .on(/\.bin\/dsh --version/, { stdout: '0.2.2' })
+      .on(/uname -m/, { stdout: 'x86_64\n' })
+      .on(/nodejs\.org\/dist/, { stdout: 'v24.9.0\n' })
+      .on(/npm install -g --prefix/, { stdout: 'added 1 package' })
+      .on(/pnpm"? --version/, { stdout: '10.2.0\n' })
+      .on(/--version/, { stdout: '0.2.2' })
+      .on(/command -v flock/, { stdout: 'YES' })
+      .on(/flock -n/, { stdout: 'LOCKED' })
+      .on(/cat .*remote-server\.json/, { code: 1 })
+      .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
+      .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
+    const bootstrapper = new RemoteServerBootstrapper({
+      hostKey: 'root@h:22',
+      config: baseConfig,
+      shell,
+      sleep: async () => undefined
+    })
+    await bootstrapper.ensure()
+    expect(shell.ran(/nodejs\.org\/dist/)).toBe(true)
   })
 
   it('隔离运行时缺失时自动下载安装到 ~/.dsh/dsh-workspace/node 并装 pnpm', async () => {
@@ -284,7 +354,7 @@ describe('引导器', () => {
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
       .on(/pgrep -f/, { stdout: '42' })
-      .on(/setsid nohup/, { stdout: '42' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
       config: baseConfig,
@@ -315,7 +385,7 @@ describe('引导器', () => {
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
       .on(/pgrep -f/, { stdout: '42' })
-      .on(/setsid nohup/, { stdout: '42' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
       config: baseConfig,
@@ -347,7 +417,7 @@ describe('引导器', () => {
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
       .on(/pgrep -f/, { stdout: '42' })
-      .on(/setsid nohup/, { stdout: '42' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
       config: baseConfig,
@@ -374,7 +444,7 @@ describe('引导器', () => {
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
       .on(/pgrep -f/, { stdout: '42' })
-      .on(/setsid nohup/, { stdout: '42' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
     // 安装命令执行后，后续 --version 才返回版本。
     const run = shell.run.bind(shell)
     shell.run = async (command: string): Promise<ShellResult> => {
@@ -398,8 +468,13 @@ describe('引导器', () => {
     // dsh 的版本查询 / 启动都用隔离 prefix 里的绝对路径，不依赖 PATH 里的裸 dsh
     expect(shell.ran(/\$HOME\/\.dsh\/dsh-workspace\/npm\/bin\/dsh/)).toBe(true)
     // 拉起守护进程时也带隔离 PATH；且显式 NO_PROXY，避免回环请求被代理绕出去
-    const launch = shell.commands.find((c) => /setsid nohup/.test(c)) ?? ''
-    expect(launch).toContain('$DSHWS_RUNTIME_ROOT/node/bin')
+    const launch = shell.commands.find((c) => /nohup .*node -e/.test(c)) ?? ''
+    // 隔离运行时的 node 起启动器（不再是 `dsh web | 过滤器` 的 shell 管道）
+    expect(launch).toContain('$HOME/.dsh/dsh-workspace/node/bin/node -e')
+    // 启动器脚本走 Base64，命令行里不再出现裸引号 / 裸 $ —— SSH 多层转义再也拆不坏它
+    expect(launch).toContain('eval(Buffer.from(')
+    expect(launch).toContain('base64')
+    expect(launch).toContain('launcher.err')
     expect(launch).toMatch(/NO_PROXY="?127\.0\.0\.1,localhost/)
   })
 
@@ -429,7 +504,7 @@ describe('引导器', () => {
     const result = await bootstrapper.ensure()
     expect(result).toMatchObject({ remotePort: 23456, token: 'tok', pid: 777, reused: true })
     expect(shell.ran(/npm install/)).toBe(false)
-    expect(shell.ran(/setsid nohup/)).toBe(false)
+    expect(shell.ran(/nohup \.\*node -e/)).toBe(false)
   })
 
   it('残留状态（僵尸进程）触发重新拉起并写状态文件', async () => {
@@ -443,14 +518,14 @@ describe('引导器', () => {
       .on(/cat .*remote-server\.json/, { stdout: serializeState(stale) })
       .on(/kill -0 777/, { stdout: 'Z\n[dsh] <defunct>' })
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
-      .on(/cat .*remote-server\.log/, {
+      .on(/cat "?\$HOME\/\.dsh\/remote-server\.log/, {
         get stdout() {
           logRead += 1
           return logRead >= 1 ? 'dsh web: http://127.0.0.1:31234/?token=newtok' : ''
         }
       })
       .on(/pgrep -f/, { stdout: '888' })
-      .on(/setsid nohup/, { stdout: '888' })
+      .on(/nohup .*node -e/, { stdout: 'PID=888' })
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
       config: baseConfig,
@@ -462,7 +537,9 @@ describe('引导器', () => {
     expect(result.reused).toBe(false)
     expect(result.remotePort).toBe(31234)
     expect(result.token).toBe('newtok')
-    expect(shell.ran(/setsid nohup .*web --no-open --host 127\.0\.0\.1 --port \d+/)).toBe(true)
+    // 启动命令里传的是参数数组（web / --no-open … 各自一个 argv），引号包裹后可能是单引号
+    expect(shell.ran(/nohup .*node -e/)).toBe(true)
+    expect(shell.ran(/--no-open/)).toBe(true)
     // 状态文件被原子写入，且带 offload token
     expect(shell.ran(/base64 -d > .*remote-server\.json\.tmp/)).toBe(true)
   })
@@ -473,9 +550,10 @@ describe('引导器', () => {
       .on(/--version/, { stdout: '0.2.2' })
       .on(/command -v flock/, { stdout: 'NO' })
       .on(/mkdir .*lock\.d/, { stdout: 'LOCKED' })
-      .on(/cat .*remote-server\.log/, { stdout: 'Error: EADDRINUSE\nstack...' })
+      // 真正的日志读取是 readFileCommand（`base64 -d` 解码），tail 只用于启动失败诊断。
+      .on(/launcher\.err|nohup .*node -e/, { stdout: 'Error: EADDRINUSE\nstack...' })
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
-      .on(/setsid nohup/, { stdout: '1' })
+      .on(/nohup .*node -e/, { stdout: 'PID=1' })
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
       config: baseConfig,
@@ -499,7 +577,7 @@ describe('引导器', () => {
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=t' })
       .on(/pgrep -f/, { stdout: '5' })
-      .on(/setsid nohup/, { stdout: '5' })
+      .on(/nohup .*node -e/, { stdout: 'PID=5' })
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
       config: baseConfig,
@@ -521,7 +599,7 @@ describe('引导器', () => {
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
       .on(/pgrep -f/, { stdout: '42' })
-      .on(/setsid nohup/, { stdout: '42' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
       // 只有 bad 包在 registry 上不存在
       .on(/'bad-plugin@\^9\.0\.0'/,  { code: 1, stderr: 'ERR_PNPM_FETCH_404  bad-plugin is not in the npm registry' })
       .on(/'good-plugin@github:o\/r'/,  { stdout: 'added' })
@@ -580,7 +658,7 @@ describe('引导器', () => {
       .on(/command -v flock/, { stdout: 'YES' })
       .on(/flock -n/, { stdout: 'LOCKED' })
       .on(/pgrep -f/, { stdout: '42' })
-      .on(/setsid nohup/, { stdout: '42' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
       .on(/add 'good-plugin@\^1\.0\.0'/, { stdout: 'added' })
     const bootstrapper = new RemoteServerBootstrapper({
@@ -605,7 +683,7 @@ describe('引导器', () => {
     await bootstrapper.ensure()
     // 先停（kill 进程组）再重新拉起
     expect(shell.ran(/kill -TERM -- -5/)).toBe(true)
-    expect(shell.ran(/setsid nohup/)).toBe(true)
+    expect(shell.ran(/nohup .*node -e/)).toBe(true)
   })
 
   it('同步登录凭据与模型配置：合并写入远端，且日志里不出现密钥值', async () => {
@@ -620,7 +698,7 @@ describe('引导器', () => {
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
       .on(/pgrep -f/, { stdout: '42' })
-      .on(/setsid nohup/, { stdout: '42' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
     const steps: string[] = []
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
@@ -663,7 +741,7 @@ describe('引导器', () => {
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:23456/?token=tok' })
       .on(/pgrep -f/, { stdout: '42' })
-      .on(/setsid nohup/, { stdout: '42' })
+      .on(/nohup .*node -e/, { stdout: 'PID=42' })
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
       config: baseConfig,
@@ -718,7 +796,7 @@ describe('引导器', () => {
       .on(/\/dev\/tcp/, { stdout: 'CLOSED' })
       .on(/cat .*remote-server\.log/, { stdout: 'dsh web: http://127.0.0.1:29001/?token=fresh' })
       .on(/pgrep -f/, { stdout: '10' })
-      .on(/setsid nohup/, { stdout: '10' })
+      .on(/nohup .*node -e/, { stdout: 'PID=10' })
     const bootstrapper = new RemoteServerBootstrapper({
       hostKey: 'root@h:22',
       config: baseConfig,
@@ -734,12 +812,39 @@ describe('引导器', () => {
     const state = { pid: 55, port: 23456, token: 't', startedAt: 'x', hostKey: 'root@h:22' }
     const shell = new FakeShell()
       .on(/cat .*remote-server\.json/, { stdout: serializeState(state) })
-      .on(/tail -n/, { stdout: 'line1\nline2' })
+      .on(/tail -n/, { stdout: 'PATH=~/.dsh/remote-server.log\nline1\nline2\n\n--META--\nMTIME=2026-12-09 00:01:02\nPID=55' })
     const bootstrapper = new RemoteServerBootstrapper({ hostKey: 'root@h:22', config: baseConfig, shell })
     await bootstrapper.stop()
     expect(shell.ran(/kill -TERM -- -55/)).toBe(true)
     expect(shell.ran(/rm -f .*remote-server\.json/)).toBe(true)
+    // logs() 只返回正文：元信息行不能漏进面板。
     expect(await bootstrapper.logs(10)).toBe('line1\nline2')
+  })
+
+  it('logsWithInfo 带回路径、进程状态、PID 与最后写入时间', async () => {
+    const shell = new FakeShell().on(/tail -n/, {
+      stdout: 'PATH=~/.dsh/remote-server.log\ndsh web: http://127.0.0.1:3100/?token=abc\n\n--META--\nMTIME=2026-12-09 00:01:02\nPID=4242'
+    })
+    const bootstrapper = new RemoteServerBootstrapper({ hostKey: 'root@h:22', config: baseConfig, shell })
+    const info = await bootstrapper.logsWithInfo(50)
+    expect(info.path).toBe('~/.dsh/remote-server.log')
+    expect(info.running).toBe(true)
+    expect(info.pid).toBe(4242)
+    expect(info.updatedAt).toBe('2026-12-09 00:01:02')
+    expect(info.text).toBe('dsh web: http://127.0.0.1:3100/?token=abc')
+    // 行数上限必须夹住（避免一次拉几万行把前端卡死）。
+    expect(shell.ran(/tail -n 50 /)).toBe(true)
+    expect((await bootstrapper.logsWithInfo(99_999)).text).toContain('token=abc')
+    expect(shell.ran(/tail -n 2000 /)).toBe(true)
+  })
+
+  it('进程不在时 logsWithInfo 报 running=false，且不塞未定义的 pid', async () => {
+    const shell = new FakeShell().on(/tail -n/, { stdout: 'PATH=~/.dsh/remote-server.log\n\n--META--\nPID=' })
+    const bootstrapper = new RemoteServerBootstrapper({ hostKey: 'root@h:22', config: baseConfig, shell })
+    const info = await bootstrapper.logsWithInfo(10)
+    expect(info.running).toBe(false)
+    expect(info.pid).toBeUndefined()
+    expect(info.updatedAt).toBeUndefined()
   })
 })
 

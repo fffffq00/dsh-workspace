@@ -201,6 +201,9 @@ const INPUTS: Record<MethodName, z.ZodType> = {
   setDefaultExcludeSyncPlugins: z.object({ plugins: pluginNameList.nullable() }).strict(),
   betterSidebarStatus: empty,
   betterSidebarSetEnabled: z.object({ enabled: z.boolean() }).strict(),
+  /** 「插件」页「本地」视图（宿主 pluginManager 缺席时返回 available=false，不报错）。 */
+  localPlugins: empty,
+  setLocalPluginEnabled: z.object({ entryId: z.string().min(1).max(300), enabled: z.boolean() }).strict(),
   sftpDirStamps: z.object({ hostId: id, paths: z.array(remotePath).max(DIR_STAMPS_MAX) }),
   openExternalUrl: z.object({ url: z.string().min(1).max(OPEN_URL_MAX) }).strict(),
   aiChanges: z.object({ sessionId: z.string().min(1).max(256) }).strict(),
@@ -268,7 +271,11 @@ function remoteServerSchema() {
     /** 写某工作区禁用的插件（[] = 全部启用）。 */
     z.object({ op: z.literal('workspace-plugins'), localPath: z.string().min(1).max(4096), disabled: pluginList }).strict(),
     /** 查询「插件」页数据（主机级）。 */
-    z.object({ op: z.literal('plugin-tools'), hostKey }).strict()
+    z.object({ op: z.literal('plugin-tools'), hostKey }).strict(),
+    /** 远端主机上某个插件的独立启停（只动这一台机器）。 */
+    z.object({ op: z.literal('remote-plugin-toggle'), hostKey, name: pluginName, enabled: z.boolean() }).strict(),
+    /** 从远端主机卸载某个插件。 */
+    z.object({ op: z.literal('remote-plugin-remove'), hostKey, name: pluginName }).strict()
   ])
 }
 

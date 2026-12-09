@@ -12,20 +12,45 @@
 import type { WorkspaceRuntime } from '../runtime.js'
 import { createSshShell, ok, readFileCommand, type RemoteShell } from './shell.js'
 import { dialerFromConnection, type TunnelDialer } from './tunnel-manager.js'
-import { RemoteServerService, type ServerStatus } from './service.js'
+import { RemoteServerService, isHostConnected, type RemoteLogInfo, type ServerStatus } from './service.js'
 import type { PluginSyncReport } from './bootstrapper.js'
 import {
   hostKeyOf,
   pluginListOf,
   disabledPluginSet,
-  effectiveSyncPlugins,
+  localAutoSyncPlugins,
   shouldRegisterWorkspace,
   shouldSyncProfile,
   type RemoteServerConfig
 } from './config.js'
-import { pluginCatalog } from './plugin-catalog.js'
 import { createHttpTransport, type RemoteToolSchema } from './offload.js'
-import { collectPluginPackages, createPluginSyncSource, readWebProfile, SELF_PACKAGE } from './plugin-sync.js'
+import {
+  collectPluginPackages,
+  createPluginSyncSource,
+  readWebProfile,
+  SELF_PACKAGE,
+  type RemoteProfileState
+} from './plugin-sync.js'
+import {
+  installedThirdParty,
+  isDisabledInPatch,
+  readRemotePatchText,
+  readRemotePlugins,
+  removeRemotePlugin,
+  toHostRows,
+  withPluginDisabled,
+  writeRemotePatchText
+} from './remote-plugins.js'
+import {
+  isHealthyInstall,
+  isTarballSpec,
+  parseProbe,
+  parseProfileSnapshot,
+  probePathsCommand,
+  readProfileText,
+  repairDanglingCommand,
+  specTargetPath
+} from './linked-plugins.js'
 import { createProfileSyncSource } from './profile-sync.js'
 import type { ProfileSyncSource, WorkspaceRegistrationTarget } from './bootstrapper.js'
 import { portProbeCommand } from './shell.js'
@@ -74,12 +99,20 @@ export class RemoteServerHost {
         pluginSyncFor: (hostId) => this.pluginSyncFor(hostId),
         profileSyncFor: (hostId) => this.profileSyncFor(hostId),
         workspaceRegistrationFor: (hostId) => this.workspaceRegistrationFor(hostId),
-        installWorkspace: (hostId, step) => this.installWorkspace(hostId, this.effectiveConfig(this.configOfHost(hostId) ?? { enabled: true, submode: 'full-proxy' }), step),        log: (hostId, message, detail) => {
-          if (detail === undefined) this.rt.log.info(hostId, 'remote-server', message)
-          else this.rt.log.warn(hostId, 'remote-server', message, detail)
+        installWorkspace: (hostId, step) => this.installWorkspace(hostId, this.effectiveConfig(this.configOfHost(hostId) ?? { enabled: true, submode: 'full-proxy' }), step),
+        log: (hostId, message, detail, meta) => {
+          const options = meta === undefined ? undefined : meta
+          if (detail === undefined) this.rt.log.info(hostId, 'remote-server', message, undefined, options)
+          else this.rt.log.warn(hostId, 'remote-server', message, detail, options)
         },
         onStatus: (status) => {
-          this.rt.log.info(status.hostId, 'remote-server', `远端 Server 状态：${status.phase}${status.localPort === undefined ? '' : `（本地 ${status.localPort} → 远端 ${status.remotePort}）`}`)
+          this.rt.log.info(
+            status.hostId,
+            'remote-server',
+            `远端 Server 状态：${status.phase}${status.localPort === undefined ? '' : `（本地 ${status.localPort} → 远端 ${status.remotePort}）`}`,
+            undefined,
+            { extra: { phase: status.phase, localPort: status.localPort ?? null, remotePort: status.remotePort ?? null } }
+          )
         }
       })
   }
@@ -121,6 +154,16 @@ export class RemoteServerHost {
     return dialerFromConnection(async () => await this.rt.pool.acquire(hostId, 'file', () => this.rt.resolveHost(hostId)))
   }
 
+  /**
+   * 该主机当前是否已连上（只读状态，不触发任何网络动作）。
+   *
+   * 前端用它决定「远端日志」要不要继续后台轮询：断开 / 引导中 / 出错时每 3 秒拉一次
+   * 会不停拨号，反过来把主机重新拖进握手风暴。
+   */
+  isConnected(hostKey: string): boolean {
+    return isHostConnected(this.service.status(hostKey)?.phase)
+  }
+
   /** 远端端口探活：经 SSH 在远端本机用 /dev/tcp 试连。 */
   private probeFor(hostId: string): (remotePort: number) => Promise<boolean> {
     const shell = this.shellFor(hostId)
@@ -137,9 +180,9 @@ export class RemoteServerHost {
   private pluginSyncFor(hostId: string): ReturnType<typeof createPluginSyncSource> | undefined {
     const config = this.configOfHost(hostId)
     if (config === undefined || config.autoSyncPlugins !== true) return undefined
-    // 主机级白名单：已保存 → 以它为准；未保存 → 「全量减去全局默认排除」。
+    // 只推送本地「自动同步」清单：远端已有的其它插件与用户独立设置的启停状态一律不动。
     // 过滤放在收集阶段，`specs()` 与 `packages()` 才会和「实际会装什么」一致。
-    return createPluginSyncSource({ only: this.resolveSyncPlugins(config) })
+    return createPluginSyncSource({ only: this.localAutoSyncPlugins() })
   }
 
   /** 全局「默认不同步」清单（每次现读 prefs，用户在设置页改完立即生效）。 */
@@ -151,9 +194,9 @@ export class RemoteServerHost {
     }
   }
 
-  /** 该主机**实际**会同步的插件清单（主机白名单优先，否则全量减全局排除）。 */
-  resolveSyncPlugins(config: RemoteServerConfig | undefined): string[] {
-    return effectiveSyncPlugins(config, this.defaultExcludePlugins(), this.syncablePlugins())
+  /** 本地「自动同步」清单（= 点「立即同步插件」时会推送的插件）。 */
+  localAutoSyncPlugins(): string[] {
+    return localAutoSyncPlugins(this.defaultExcludePlugins(), this.syncablePlugins())
   }
 
   /**
@@ -209,25 +252,50 @@ export class RemoteServerHost {
    */
   private async installWorkspace(hostId: string, config: RemoteServerConfig, step: (text: string) => void): Promise<boolean> {
     const shell = this.shellFor(hostId)
-    // 幂等：远端 profile 里已经有本插件就跳过（npm pack + 上传要几秒，每次引导都跑太浪费）。
-    // 只比对包名；版本落后时由「立即同步插件」显式重装。
-    const probe = await shell.run(readFileCommand('$HOME/.dsh/profiles/web/package.json'), { timeoutMs: 15_000 })
-    if (probe.code === 0 && probe.stdout.includes(SELF_PACKAGE)) {
-      step('远端已安装 dsh-workspace，跳过安装')
-      // 但「bundle 顺序」必须每次都对一遍：老版本装过的机器上本插件排在 bundles 末尾，
+    // 健康检查必须三条同时满足（只看 package.json 字符串会漏掉两种坏状态）：
+    //   ① dependencies 里有本插件；② bundles 里有它（profile 只加载 bundles，缺了就是端点 404）；
+    //   ③ 依赖目标在远端磁盘上真实存在（`link:` 看目录、`file:` 看文件）。
+    // 只查字符串会导致：tgz 被清理后「看起来装好了」，实际 pnpm 已把它剔除，端点恒 404。
+    const home = await this.rt.files.home(hostId)
+    const snapshot = parseProfileSnapshot(await readProfileText(shell))
+    const spec = snapshot?.dependencies[SELF_PACKAGE]
+    const target = spec === undefined ? undefined : specTargetPath(spec, home)
+    const probed = target === undefined ? {} : parseProbe((await shell.run(probePathsCommand([target]), { timeoutMs: 20_000 })).stdout)
+    const health = isHealthyInstall(snapshot, SELF_PACKAGE, (path) => probed[path] === true)
+    if (health.healthy) {
+      step('远端已安装 dsh-workspace（依赖 / bundles / 目录均正常），跳过安装')
+      // 「bundle 顺序」仍要对一遍：老版本装过的机器上本插件排在末尾，
       // 工具归属补丁会晚于 dsh-code-index 装上 → 「未归因工具」全量兜底。
-      // registerBundleCommand 是幂等的（已在首位就只打印一行），代价是一次 node 启动。
       const fixed = await shell.run(registerBundleCommand(SELF_PACKAGE), { timeoutMs: 60_000, maxBytes: 64 * 1024 })
-      if (fixed.code !== 0) {
+      if (!ok(fixed)) {
         step('远端 bundle 顺序修正失败（工具归属可能仍不可用，可稍后重试）')
         return false
       }
-      // 顺序真的变了就必须重启才生效：profile 的加载顺序只在进程启动时读一次。
       if (fixed.stdout.includes('bundle registered first')) {
         step('远端 bundle 顺序已修正（dsh-workspace 提前加载），需要重启生效')
         return true
       }
       return false
+    }
+    // 旧安装（file: 指向已消失的 .tgz）→ 先尝试原地迁移成 link:，避免整包重传。
+    if (isTarballSpec(spec) || (spec !== undefined && target !== undefined && probed[target] !== true)) {
+      step(`检测到远端 dsh-workspace 安装不健康（${health.reason ?? 'unknown'}），正在迁移为 link: 安装…`)
+      const repaired = await shell.run(repairDanglingCommand(SELF_PACKAGE), { timeoutMs: 60_000, maxBytes: 64 * 1024 })
+      if (ok(repaired) && /repaired:|already-linked/.test(repaired.stdout)) {
+        const after = parseProfileSnapshot(await readProfileText(shell))
+        const afterSpec = after?.dependencies[SELF_PACKAGE]
+        const afterTarget = afterSpec === undefined ? undefined : specTargetPath(afterSpec, home)
+        const afterProbe =
+          afterTarget === undefined ? {} : parseProbe((await shell.run(probePathsCommand([afterTarget]), { timeoutMs: 20_000 })).stdout)
+        if (isHealthyInstall(after, SELF_PACKAGE, (path) => afterProbe[path] === true).healthy) {
+          step('远端 dsh-workspace 已迁移为 link: 安装（无需重新上传）')
+          const fixed = await shell.run(registerBundleCommand(SELF_PACKAGE), { timeoutMs: 60_000, maxBytes: 64 * 1024 })
+          return ok(fixed) && fixed.stdout.includes('bundle registered first')
+        }
+      }
+      step('原地迁移不可行（解压目录不存在），改为重新上传安装…')
+    } else if (spec !== undefined) {
+      step(`检测到远端 dsh-workspace 安装不健康（${health.reason ?? 'unknown'}），正在修复…`)
     }
     const source = config.workspaceSource ?? { kind: 'tarball' as const }
     const uploader = await this.sftpUploader(hostId)
@@ -312,6 +380,7 @@ export class RemoteServerHost {
   async action(hostKey: string, action: 'ensure' | 'restart' | 'logs' | 'sync-plugins' | 'disconnect'): Promise<{
     status: ServerStatus
     log?: string
+    logInfo?: Omit<RemoteLogInfo, 'text'>
     step?: string
     plugins?: PluginSyncReport
   }> {
@@ -333,9 +402,15 @@ export class RemoteServerHost {
         return { status }
       }
       case 'logs': {
-        const log = await this.service.logs(hostId, hostKey, config, 200)
+        const info = await this.service.logInfo(hostId, hostKey, config, 200)
         const status = this.service.status(hostKey) ?? this.syntheticStatus(hostKey, hostId, config)
-        return { status, log }
+        const logInfo: Omit<RemoteLogInfo, 'text'> = {
+          path: info.path,
+          running: info.running,
+          ...(info.pid === undefined ? {} : { pid: info.pid }),
+          ...(info.updatedAt === undefined ? {} : { updatedAt: info.updatedAt })
+        }
+        return { status, log: info.text, logInfo }
       }
       case 'sync-plugins': {
         const result = await this.service.syncPlugins(hostId, hostKey, config)
@@ -372,18 +447,22 @@ export class RemoteServerHost {
   }
 
   /**
-   * 设置 / 清除某主机的「插件同步白名单」。
+   * 设置 / 清除某主机的「额外勾选插件」。
    *
    * 与 `setProxy` 一样是**主机级**设置：同一台机器只跑一个远端进程、只装一次插件，
-   * 所以按 hostKey 一次性写回该主机下所有 Server 工作区。传 `null` = 恢复全量
-   * （删字段，文件格式回到旧样子），传 `[]` = 一个都不同步（两者语义不同，不能混）。
+   * 所以按 hostKey 一次性写回该主机下所有 Server 工作区。
+   * 传 `null` 或 `[]` = 没有额外勾选（删字段），此时该主机只同步本地自动同步清单。
+   *
+   * 注意：新模型下主机视图不再提供「额外勾选」入口（远端页只管远端实际安装的插件），
+   * 这个方法保留是为了兼容老绑定文件里的 `syncPlugins` 字段与设置页的遗留调用。
    */
   setSyncPlugins(hostKey: string, plugins: readonly string[] | null): void {
-    const normalized = plugins === null ? undefined : pluginListOf(plugins)
-    for (const binding of this.bindingsFor(hostKey)) {
+    const bindings = this.bindingsFor(hostKey)
+    const extra = pluginListOf(plugins ?? []) ?? []
+    for (const binding of bindings) {
       if (binding.server === undefined) continue
       const { syncPlugins: _drop, ...rest } = binding.server
-      this.rt.bindings.setServer(binding.localPath, normalized === undefined ? rest : { ...rest, syncPlugins: normalized })
+      this.rt.bindings.setServer(binding.localPath, extra.length === 0 ? rest : { ...rest, syncPlugins: extra })
     }
     this.refreshBindings()
   }
@@ -469,8 +548,8 @@ export class RemoteServerHost {
       ...(status?.detail === undefined ? {} : { detail: status.detail }),
       ...(status?.logTail === undefined ? {} : { logTail: status.logTail }),
       workspaces: Math.max(1, this.bindingsFor(hostKey).length),
-      ...(base.autoSyncPlugins ? { plugins: this.syncablePlugins() } : {}),
-      ...(binding.server.syncPlugins === undefined ? {} : { syncPlugins: binding.server.syncPlugins }),
+      // 属性面板展示「自动同步会推送哪些插件」= 本地自动同步清单（不再展示全量镜像）。
+      ...(base.autoSyncPlugins ? { plugins: this.localAutoSyncPlugins() } : {}),
       ...(binding.server.disabledPlugins === undefined ? {} : { disabledPlugins: binding.server.disabledPlugins })
     }
   }
@@ -502,30 +581,172 @@ export class RemoteServerHost {
     const bindings = this.bindingsFor(hostKey)
     const binding = bindings[0]
     const config = binding?.server
-    const available = this.syncablePlugins()
-    const defaults = this.defaultExcludePlugins()
+    const autoSyncPlugins = localAutoSyncPlugins(this.defaultExcludePlugins(), this.syncablePlugins())
     const base = {
       hostKey,
       hostLabel: hostKey,
       workspaces: bindings.length,
-      available,
-      localOnly: pluginCatalog(available)
-        .filter((entry) => !entry.defaultOn)
-        .map((entry) => ({ name: entry.name, reason: entry.reason ?? '' })),
-      ...(config?.syncPlugins === undefined ? {} : { syncPlugins: config.syncPlugins }),
-      // 界面上真正勾选的那份：主机已定制 → 白名单；否则「全量减全局排除」。
-      effectiveSyncPlugins: effectiveSyncPlugins(config, defaults, available),
-      defaultExcludeSyncPlugins: defaults
+      autoSyncPlugins,
+      pending: [] as string[]
     }
     const target = await this.ensureForPluginTools(hostKey, binding, config)
-    if (target === undefined) return { ...base, groups: [], reachable: false }
+    if (target === undefined) {
+      return { ...base, rows: [], groups: [], reachable: false, unreachableReason: '远端主机当前不可达（SSH 未连接或引导未完成）。' }
+    }
+    // 远端**实际已安装**清单：读远端 profile，而不是本机候选清单。
+    let state: RemoteProfileState
+    let patch: string
+    try {
+      const shell = this.shellFor(binding?.hostId ?? '')
+      const read = await readRemotePlugins(shell)
+      state = read.state
+      patch = read.patch
+    } catch (error) {
+      this.rt.log.warn(hostKey, 'remote-server', `读取远端插件清单失败：${error instanceof Error ? error.message : String(error)}`)
+      return {
+        ...base,
+        rows: [],
+        groups: [],
+        reachable: false,
+        unreachableReason: error instanceof Error ? error.message : String(error)
+      }
+    }
+    const rows = toHostRows(state, patch, autoSyncPlugins)
+    const installed = new Set(rows.map((row) => row.name))
+    const pending = autoSyncPlugins.filter((name) => !installed.has(name))
+    const groups = await this.remoteToolGroups(target, config)
+    return { ...base, rows, pending, groups, reachable: true }
+  }
+
+  /** 远端已注册工具按插件聚合（读不到就返回空，不影响插件清单本身）。 */
+  private async remoteToolGroups(
+    target: { localPort: number; offloadToken: string },
+    config: RemoteServerConfig | undefined
+  ): Promise<RemotePluginGroup[]> {
     try {
       const schemas = await createHttpTransport({ localPort: target.localPort, token: target.offloadToken }).list()
-      return { ...base, groups: groupToolsByPlugin(schemas, config), reachable: true }
+      return groupToolsByPlugin(schemas, config)
     } catch (error) {
-      this.rt.log.warn(hostKey, 'remote-server', `读取远端工具清单失败：${error instanceof Error ? error.message : String(error)}`)
-      return { ...base, groups: [], reachable: false }
+      // 404 不是「网络抖动」，而是「远端进程根本没挂这个端点」——
+      // 十有八九是本插件不在远端 profile 里（被卸载 / 未在 bundles 中加载）。
+      // 原样抛出「HTTP 404」只会把排查引向隧道与网络，这里直接把根因写清楚。
+      const message = error instanceof Error ? error.message : String(error)
+      const hint = /HTTP 404/.test(message)
+        ? `远端进程未挂载 /_dshws_tools，通常是 ${SELF_PACKAGE} 未安装或未在远端 bundles 中加载（重新引导或点「立即同步插件」可修复）。原始信息：${message}`
+        : message
+      this.rt.log.warn('', 'remote-server', `读取远端工具清单失败：${hint}`)
+      return []
     }
+  }
+
+  /**
+   * 独立启用 / 禁用**远端主机上**的某个插件。
+   *
+   * 只写远端 profile 的补丁层（`cordis.patch.yml`）里该包自己的那一条，
+   * 不受本地「自动同步」影响，也不碰其它插件与本机配置。
+   * 远端进程需要重启才会按新状态加载 —— 这里只改配置并提示，不擅自重启远端。
+   */
+  async setRemotePluginEnabled(hostKey: string, name: string, enabled: boolean): Promise<{ ok: boolean; step: string }> {
+    const binding = this.bindingsFor(hostKey)[0]
+    if (binding === undefined) throw new Error(`该主机没有启用远端 Server 模式的工作区：${hostKey}`)
+    const shell = this.shellFor(binding.hostId)
+    const at = Date.now()
+    const { state } = await readRemotePlugins(shell)
+    if (!installedThirdParty(state).includes(name)) throw new Error(`远端主机上没有安装该插件：${name}`)
+    const patch = await readRemotePatchText(shell)
+    const wasEnabled = !isDisabledInPatch(patch, name)
+    const next = withPluginDisabled(patch, name, !enabled)
+    if (next === patch) {
+      this.rt.log.info(binding.hostId, 'remote-server', `远端插件 ${name} 已是「${enabled ? '启用' : '禁用'}」状态，无需改动：${hostKey}`, undefined, {
+        extra: { hostKey, plugin: name, enabled, version: state.dependencies[name] ?? null }
+      })
+      return { ok: true, step: `${name} 已${enabled ? '启用' : '禁用'}（无变化）` }
+    }
+    const written = await writeRemotePatchText(shell, next)
+    if (!written) {
+      this.rt.log.error(binding.hostId, 'remote-server', `远端插件 ${name} 状态写入失败：${hostKey}`, undefined, {
+        durationMs: Date.now() - at,
+        extra: { hostKey, plugin: name, from: wasEnabled, to: enabled }
+      })
+      throw new Error('写入远端 profile 补丁失败。')
+    }
+    // 记前后状态 + 版本 + 耗时：事后能回答「谁在什么时候把它关了」。
+    this.rt.log.info(
+      binding.hostId,
+      'remote-server',
+      `远端插件 ${name}：${wasEnabled ? '启用' : '禁用'} → ${enabled ? '启用' : '禁用'}（${hostKey}）`,
+      undefined,
+      {
+        durationMs: Date.now() - at,
+        extra: { hostKey, plugin: name, from: wasEnabled, to: enabled, version: state.dependencies[name] ?? null }
+      }
+    )
+    return { ok: true, step: `远端插件 ${name} 已${enabled ? '启用' : '禁用'}，重启远端后完全生效。` }
+  }
+
+  /** 从远端主机卸载某个插件（只删目标包，其它插件与启停状态不动）。 */
+  async removeRemotePlugin(hostKey: string, name: string): Promise<{ ok: boolean; step: string }> {
+    const binding = this.bindingsFor(hostKey)[0]
+    if (binding === undefined) throw new Error(`该主机没有启用远端 Server 模式的工作区：${hostKey}`)
+    const config = this.effectiveConfig(binding.server ?? { enabled: true, submode: 'full-proxy' })
+    const shell = this.shellFor(binding.hostId)
+    const at = Date.now()
+    // 卸载前先读一次：记下版本与启用状态，卸载后这些信息就再也读不到了。
+    let before: { version: string | null; enabled: boolean | null } = { version: null, enabled: null }
+    try {
+      const snapshot = await readRemotePlugins(shell)
+      before = {
+        version: snapshot.state.dependencies[name] ?? null,
+        enabled: !isDisabledInPatch(snapshot.patch, name)
+      }
+    } catch {
+      // 读不到快照不影响卸载本身。
+    }
+    const result = await removeRemotePlugin(shell, config.dshBin, name)
+    if (!result.ok) {
+      // 后置校验发现本插件被连带删掉：立刻自愈（重装 + 让上层重启远端），
+      // 否则 `/_dshws_tools` 会一直 404，远程工作区的工具全部退回本机。
+      if (result.lostSelf === true) {
+        this.rt.log.error(
+          binding.hostId,
+          'remote-server',
+          `卸载 ${name} 时连带移除了 ${SELF_PACKAGE}，正在自动重装以恢复 /_dshws_tools 端点…`,
+          undefined,
+          { extra: { hostKey, plugin: name } }
+        )
+        try {
+          const reinstalled = await this.installWorkspace(
+            binding.hostId,
+            config,
+            (text) => this.rt.log.info(binding.hostId, 'remote-server', `自愈：${text}`)
+          )
+          this.rt.log.info(
+            binding.hostId,
+            'remote-server',
+            `已自动重装 ${SELF_PACKAGE}（${reinstalled ? '需要重启远端生效' : '无需重启'}）`,
+            undefined,
+            { durationMs: Date.now() - at, extra: { hostKey } }
+          )
+        } catch (error) {
+          this.rt.log.error(
+            binding.hostId,
+            'remote-server',
+            `自动重装 ${SELF_PACKAGE} 失败，/_dshws_tools 端点将持续 404，请点「立即同步插件」重试。`,
+            error
+          )
+        }
+      }
+      this.rt.log.error(binding.hostId, 'remote-server', `从远端卸载插件 ${name} 失败：${result.reason ?? '未知原因'}`, undefined, {
+        durationMs: Date.now() - at,
+        extra: { hostKey, plugin: name, ...before }
+      })
+      throw new Error(result.reason ?? `卸载 ${name} 失败。`)
+    }
+    this.rt.log.info(binding.hostId, 'remote-server', `已从远端卸载插件 ${name}（${hostKey}）`, undefined, {
+      durationMs: Date.now() - at,
+      extra: { hostKey, plugin: name, ...before }
+    })
+    return { ok: true, step: `已从远端卸载 ${name}。` }
   }
 
   /**

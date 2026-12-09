@@ -142,6 +142,12 @@ export interface ConnectionLogEntry {
   stage: string
   message: string
   detail?: string
+  /** 这一步花了多久（毫秒）；瞬时事件不带。 */
+  durationMs?: number
+  /** 同一次用户操作（一次同步 / 一次卸载）的关联 id，前端据此把多行归组。 */
+  opId?: string
+  /** 结构化附加信息（排查 / 导出用，不直接展示）。 */
+  extra?: Record<string, unknown>
 }
 
 /**

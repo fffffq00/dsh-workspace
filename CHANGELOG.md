@@ -4,6 +4,80 @@
 
 ## 未发布
 
+### 改进：远程主机插件同步清单改为「本地自动同步 ∪ 本机额外勾选」
+
+- **并集语义**：`effectiveSyncPlugins` 现在等于「本地自动同步清单」∪「该主机额外勾选」。在「插件 → 本地」页新开一个自动同步的插件，所有已有主机下次同步时自动包含它；主机上单独补勾的插件不会被本地设置抹掉。连接 / 重启的自动同步与「立即同步插件」走同一份清单。
+- **主机只存额外项**：主机配置里的 `syncPlugins` 只持久化「本地没开自动同步、但这台机器单独勾上」的插件。老版本把它当白名单存（往往是整份快照），读取时自动减掉当前基线，过期快照不会再把已关闭自动同步的插件装回远端；空清单不再写进绑定文件。
+- **界面**：主机列表里继承自本地自动同步的插件显示为已开启、开关置灰并标注「继承自本地自动同步」，其余插件可自由切换（写入该主机的额外勾选）；工具栏「跟随本地默认 / 全不选」改为「清空本机额外勾选」，「全选」把当前所有非继承插件加入额外勾选。
+- 测试：新增「本地新增自动同步插件后已有主机清单自动包含它且不丢额外勾选」「老白名单快照迁移」「额外勾选不挤掉本地基线」等用例；全量 1428 例通过。
+
+### 修复：多工作区共用一台容器主机重连时报 `Timed out while waiting for handshake`
+
+- **单主机握手串行化**：连接池原本按「用途」分池（terminal / file / agent），同一台主机会**同时**打出三条尚未认证的 SSH 连接；三个工作区共用一个容器主机时正好撞上 OpenSSH 的 `MaxStartups`（默认 10:30:100），表现为握手超时。现在 `SshPool` 增加按 `hostId` 的握手锁，同一主机同一时刻只允许一条拨号在飞，其余排队；不同主机之间仍可并行，通道隔离不受影响。
+- **引导流程串行化**：`RemoteServerService` 的「重启 / 立即同步 / 插件页读工具清单」等入口会各自起一条引导流程，现在按 `hostId` 排队执行；排队期间若前一条已把主机带到 `ready`，后一条直接复用结果，不再重复探测。
+- **握手超时下限 20 秒**：新增 `readyTimeoutOf()`，无论配置填多少，`readyTimeout` 都不低于 `MIN_READY_TIMEOUT_MS = 20_000`，避免容器高负载时被误判超时（配得更大时仍按用户值）。
+- **断开状态暂停后台轮询**：连接日志面板的「远端 Server 日志」只在主机 `phase === 'ready'` 时每 3 秒轮询，断开 / 引导中 / 出错时只做一次读取并显示「已断开：暂停自动刷新」，手动「刷新」仍然可用 —— 这条命令本身要经 SSH 读文件，无脑轮询等于持续拨号。
+- 测试：新增「同一主机不同用途的握手串行执行（peak = 1）」「握手锁按主机隔离」「前一条失败不卡死后一条」「同一主机引导串行 + 已就绪直接复用」「`readyTimeoutOf` 下限」等用例；全量 1424 例通过。
+
+### 修复：`spawn "$HOME/…/dsh" ENOENT`（远端 dsh web 起不来）
+
+- **根因**：`dshBin` / `nodeBin` 是给 shell 用的表达式（`"$HOME/.dsh/dsh-workspace/npm/bin/dsh"`），却被原样序列化交给 `child_process.spawn()`。spawn 是 `shell:false`：既不展开 `$HOME`，也不剥外层双引号，于是远端 `launcher.err` 里只有一行 `spawn "$HOME/…/dsh" ENOENT`。
+- 新增 `resolveRemotePath(raw, homeDir)`：剥掉首尾 `"` / `'`，把 `$HOME`、`${HOME}`、`~` 展开成 `process.env.HOME || os.homedir()`，并还原 `\"`、`\$` 转义；启动器里内联同一套逻辑（`nodeResolvePath`）在运行时求值，**传给 spawn 的始终是无引号绝对路径**。
+- 启动器同时接收 `nodeBin`，把 `path.dirname(nodeBin)` 插到子进程 `PATH` 最前 —— 远端没有系统级 `node` 时，dsh 的 `#!/usr/bin/env node` 也能解析，不会再报一次 ENOENT。
+- 启动日志里多写一行 `[launcher] dsh=… PATH=…`，以后同类问题看日志就能确认路径对不对。
+- 测试：新增「resolveRemotePath 归一」「传入带引号 + `$HOME` 的 dshBin 时脚本运行时还原真实路径并更新 PATH」两例（后者真跑启动器脚本、stub 掉 `spawn`/`fs`，直接断言传给 spawn 的值）；全量 1418 例通过。
+
+### 修复：明明装好了每次连接还在「下载 Node」+ 拉起命令易碎
+
+- **先探二进制，再谈安装**。新增 `runtimeBinaryProbeCommand()`：一次 `node -v` + `dsh --version`（不再跑 `npm --version` / `pnpm --version`，它们各要起一个 node 进程，慢且偶尔超时，超时就被当成「没装好」→ 重新下载）。两者都能跑且 Node ≥ 24.9.0 就直接复用，进度文案显示「隔离运行时已就绪（跳过下载）」；只有这次探测失败才落到原来的完整探测 / 安装流程。
+- **dsh 的两种安装布局都能认**：探测依次尝试 `~/.dsh/dsh-workspace/npm/bin/dsh` 与 `~/.dsh/dsh-workspace/node_modules/.bin/dsh`，命中哪个用哪个（只探一种正是「每次连接都在下载」的根因）；主机配置里的 `dshBin` 仍然优先。
+- **拉起命令不再依赖 `~` 展开**：启动器脚本改为 Base64 传给 `node -e`（`launcherCommand()`），避免 `~` 与嵌套引号在 SSH 的 `bash -lc` / `sh -s` / 不同登录 shell 下被展开或截断；启动后 100ms × 50 轮询 `remote-server.pid`，拿到数字 PID 并 `kill -0` 确认存活才算成功。
+- **失败必带原因**：启动器自身的 stdout / stderr 落到 `~/.dsh/launcher.err`，拉起失败时随报错附上该文件内容 + `remote-server.log` 最后 20 行。
+- 日志面板在渲染前统一 `stripAnsi()`，`[INFO]` / `[ERR]` 行的颜色转义不再显示成 `^[[32m` 之类的乱码。
+- 测试：新增「二进制都在（sentinel 标记缺失）时直接复用」「二进制探测到但版本过低仍重装」两例；remote-server 217 例、全量 1416 例通过。
+
+### 修复：拉起远端 dsh web 失败（报错里只有一个 PID）+ 日志面板每秒闪烁
+
+- **不再用 shell 管道拉起守护进程**。原来的 `setsid nohup dsh web … | 过滤器 >> 日志 &` 有两个致命问题：
+  - `$!` 拿到的是**管道右侧过滤器**的 PID，报错里的「拉起远端 dsh web 失败（1049741）」其实是过滤器的进程号；
+  - SIGHUP 只送到 `nohup` 那一个进程，SSH 断开时过滤器先死，`dsh web` 再往管道写就 SIGPIPE 退出。
+- 改由一个**脱离启动器**接管（`detachedLauncherScript`）：隔离运行时的 node 跑一小段脚本，用
+  `spawn(dsh, ['web','--no-open','--host','127.0.0.1', …], { detached: true, stdio: ['ignore','pipe','pipe'] })`
+  在**新会话**里拉起 `dsh web`，自己按行加 `[2026-12-09 00:42:10] [INFO]` / `[ERR]` 前缀追加写 `~/.dsh/remote-server.log`，
+  把**真实的** `child.pid` 写进 `~/.dsh/remote-server.pid`，退出时补一行 `[EXIT] dsh web 退出（code=…, signal=…）`，
+  然后 `child.unref()` 让启动器干净退出。启动器自己崩了也会先写一行 `[ERROR] 启动器失败：…`。
+- **失败报错不再是光秃秃一个数字**：启动器没写出 PID 时，自动附带远端日志最后 20 行与启动命令的 stderr
+  （`tailRemoteLog()`），「为什么起不来」直接可读。
+- **远端日志面板不再高频闪烁**：只有**首次打开 / 切换主机**（还没有任何内容）时才显示「正在读取远端日志…」；
+  3 秒轮询改为**静默刷新**——内容、PID、最后写入时间原地更新，文本没变时连 React 渲染都跳过；
+  手动点「刷新」才把按钮切成「刷新中」。`useEffect` 依赖收敛到 `tab` 与 `hostKey`，
+  进度 `elapsedMs` 每秒变化不会再重启定时器与 SSH 拉取。
+- 测试：新增 `detachedLauncherScript` 6 例（spawn 形态、按行加前缀、pid 文件 + unref、启动器异常、退出记录、单行可嵌入 `node -e`）；
+  全量 1407 例通过。
+
+### 「查看详情」直达日志 + 远端日志可读性
+
+- **全局状态条「查看详情」不再只是切到页面**：改为跳到「连接日志」分区并直接定位到出问题的那台主机（`requestSectionNow(section, target)` 支持带目标，`takeRequestedTarget()` 与分区成对消费）。日志分区因此拆成两个视图：
+  - **连接日志**：原来的宿主内存日志（引导每一步、隧道重连、同步结论）。
+  - **远端 Server 日志**：远端 `~/.dsh/remote-server.log` 的尾部，头部显示日志文件路径、运行状态与 PID、最后写入时间，正文等宽可滚，支持「刷新」与「自动滚动到底部」（往上翻时自动停止跟随，翻回底部自动恢复）。空态按原因区分：没选主机 / 正在读取 / 文件为空。
+- **插件同步不再卡在 55% 一动不动**：宿主每秒补报一次进度（`elapsedMs`），进度条右侧显示「已用 42 秒」，插件逐个安装时显示 `(1/2) 正在安装 <包名>` 与秒数，用户能判断是在装还是卡死。
+- **远端日志统一带时间戳**：拉起 `dsh web` 的 stdout 走一个逐行过滤器（优先隔离运行时的 node，退回 GNU awk，再退回 perl；三者都没有时退回原来的 `>>` 直写），每行形如 `[2026-12-09 00:42:10] [INFO] …`；每次拉起先写一行 `[SYNC] 拉起远端 dsh web（端口 …）` 分隔标记，重启前后一眼可分。宿主侧同步 / 进度日志同样加 `[时间] [级别]` 前缀，并对重复文案去重（等日志时每 250ms 一次的进度不再刷屏）。
+- 新增 `logsWithInfo()`（bootstrapper / service / `host.action('logs')`）与 wire 字段 `RemoteServerActionResult.logInfo`；`RemoteServerStatusView.elapsedMs` 供进度条显示秒数。
+- 测试：全量 1401 例通过；新增 `state-log.test.ts` 9 例（过滤器命令、行解析、时间戳往返）、`progress.test.ts` 补步骤计时与耗时合并 2 例、`global-status-logic.test.ts` 补带目标跳转 3 例、`bootstrapper.test.ts` 补 `logsWithInfo` 2 例。
+
+### 「插件」页新增「本地」视图（本机插件 + 自动同步）
+
+- **左栏改为「本地」+ 分隔线 + 远程主机**：顶部「本地」是本机已装插件，下面是按主机去重的远程主机列表（同主机的多个工作区合并为一行、显示数量角标）。选中「本地」时右侧展示本机插件，每行两个开关：
+  - **只列第三方插件**：`@deepseek-ai/*` 内置系统组件（120+ 个 `dsh-client-ui-*` / `dsh-plugin-*` 等）全部过滤掉，与 DSH 原生「已安装插件」列表口径一致；判定函数 `isSystemPlugin()` 与远端同步的过滤规则同源。宿主若将来给出 `isBuiltin` 字段则一并按它判。
+  - **行布局不再被截断**：名称/描述容器 `flex: 1 1 0; min-width: 0`（长包名只在自己这半边换行、描述最多两行省略），右侧操作区 `flex-shrink: 0; white-space: nowrap`，两个开关始终完整显示在视口内。
+  - **本地启用**：走宿主 `pluginManager.setPluginEnabled`，写 profile 补丁并热重载，整个 profile（所有窗口、所有会话）生效；只读行（`readOnlyReason`）开关禁用并给出原因。
+  - **自动同步**：映射全局 `defaultExcludeSyncPlugins`（开 = 不在排除名单里）。内置 `@deepseek-ai/*` 与本机路径包不在远端同步候选内（`syncable: false`），开关禁用。
+- **新增 gateway 方法** `localPlugins` / `setLocalPluginEnabled`（`src/local-plugins.ts` + wire 契约 + zod schema）。数据源与宿主「插件」页同一份 `pluginManager.listPlugins()`；宿主缺席时返回 `available: false`，界面引导用户去宿主插件页，不弹红条。`LocalPluginsView` 额外回传整份 `excluded` 名单 —— 保存时用整份重写，避免「未装在本机的排除项」被悄悄丢掉。
+- **全局配置页删除「新主机默认同步清单」卡片**及 `settings.defaultExclude*` 全部文案：清单改由「本地」页每个插件的「自动同步」开关维护，比手工输入包名直观。
+- **远程主机视图去掉药丸按钮**，每行只留一个同步开关；工具栏保留「全选 / 全不选 / 跟随本地默认 / 立即同步插件 / 刷新」，「跟随本地默认」按本地自动同步集合显式写出（不再传 `null`）。
+- 新增文案：`plugins.local*` / `plugins.notSyncable` / `plugins.followLocal`；删除 `plugins.addGlobalExclude` / `plugins.inGlobalExclude` / `plugins.globalExcludeShadowed` / `plugins.section.syncHintCustom` / `plugins.followDefault`。
+- 测试：全量 1385 例通过（`locale.test.ts` 校验中英键集一致、`plugin-view.test.ts` 25 例、`gateway.test.ts` 75 例、新增 `local-plugins.test.ts` 17 例）。
+
 ### 「插件」页改为按主机管理（重构）
 
 - **插件是主机级的，不再按工作区展示**：一台远程主机只跑一个远端 DSH 进程、只装一份插件，所以左侧列表由「工作区」改为「远程主机」（规范化 `user@host:port`），同主机的多个工作区合并为一行并显示数量角标，悬停可看全部工作区标题。`RemotePluginsView` 随之调整：去掉 `localPath` / `disabledPlugins`，新增 `hostLabel` / `workspaces`。

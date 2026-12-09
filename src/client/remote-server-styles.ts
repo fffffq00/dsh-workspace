@@ -68,7 +68,10 @@ export const REMOTE_SERVER_CSS = `
 .dshws-rs-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dshws-rs-working { font-size: 12px; color: var(--dsw-alias-label-tertiary); }
 .dshws-rs-logs { display: flex; flex-direction: column; gap: 4px; }
-.dshws-rs-logs-title { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.dshws-rs-logs-title { font-size: 12px; color: var(--dsw-alias-label-secondary); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dshws-rs-logs-meta { font-size: 12px; color: var(--dsw-alias-label-tertiary); }
+.dshws-rs-logs-meta[data-tone='ok'] { color: var(--dsw-alias-status-success, #2ea043); }
+.dshws-rs-logs-meta[data-tone='error'] { color: var(--dsw-alias-status-error, #f85149); }
 .dshws-rs-logs pre {
   margin: 0; padding: 8px; max-height: 320px; overflow: auto; font-size: 12px; line-height: 1.5;
   background: var(--dsw-alias-bg-secondary); border-radius: 6px; white-space: pre-wrap; word-break: break-all;
@@ -91,7 +94,8 @@ export const REMOTE_SERVER_CSS = `
 .dshws-rs-progress[data-compact='true'] { gap: 4px; }
 .dshws-rs-progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .dshws-rs-progress-title { font-size: 12px; color: var(--dsw-alias-label-secondary); }
-.dshws-rs-progress-percent { font-size: 12px; color: var(--dsw-alias-label-tertiary); }
+.dshws-rs-progress-percent { font-size: 12px; color: var(--dsw-alias-label-tertiary); display: inline-flex; gap: 8px; flex-shrink: 0; }
+.dshws-rs-progress-elapsed { color: var(--dsw-alias-label-tertiary); }
 .dshws-rs-progress-track {
   height: 6px; border-radius: 999px; overflow: hidden; background: var(--dsw-alias-bg-secondary);
   border: 1px solid var(--dsw-alias-border-secondary);
@@ -216,28 +220,37 @@ export const REMOTE_SERVER_CSS = `
 }
 .dshws-plugins-item {
   display: flex; align-items: center; gap: 12px; justify-content: space-between;
-  padding: 10px 14px; min-width: 0;
+  padding: 10px 14px; min-width: 0; flex-wrap: nowrap;
   border-top: 1px solid var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));
 }
 .dshws-plugins-item:first-child { border-top: none; }
 .dshws-plugins-item:hover { background: var(--dsw-alias-bg-layer-2, transparent); }
-.dshws-plugins-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.dshws-plugins-name { font-size: 13px; color: var(--dsw-alias-label-primary); word-break: break-all; }
-.dshws-plugins-desc { font-size: 12px; color: var(--dsw-alias-label-tertiary); word-break: break-word; }
+/* 名称 / 描述吃掉全部剩余宽度并允许收缩：长包名只在自己这半边换行，绝不把开关挤出视口。 */
+.dshws-plugins-meta { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dshws-plugins-name {
+  font-size: 13px; color: var(--dsw-alias-label-primary);
+  min-width: 0; overflow-wrap: anywhere; word-break: break-word;
+}
+.dshws-plugins-desc {
+  font-size: 12px; color: var(--dsw-alias-label-tertiary);
+  min-width: 0; overflow-wrap: anywhere; word-break: break-word;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+/* 操作区永远不收缩：两个开关+两个标签是固定宽度的原子块。 */
 .dshws-plugins-actions {
-  flex: 0 0 auto; display: flex; align-items: center; gap: 8px; justify-content: flex-end;
+  flex: 0 0 auto; flex-shrink: 0; display: flex; align-items: center; gap: 12px; justify-content: flex-end;
+  white-space: nowrap;
 }
-/* 药丸按钮：比默认 ghost 按钮更轻，长列表里不抢视觉。 */
-.dshws-plugins-pill {
-  font-size: 12px; line-height: 1; padding: 5px 10px; border-radius: 999px;
-  border: 1px solid var(--dsw-alias-border-l2); background: transparent; cursor: pointer;
-  color: var(--dsw-alias-label-secondary); white-space: nowrap;
+.dshws-plugins-actions > * { flex: 0 0 auto; }
+/* 「开关 + 文字」成对出现（本地页每行两个开关）：文字在左、开关在右，纵向居中对齐。 */
+.dshws-plugins-switch {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
 }
-.dshws-plugins-pill:hover:not(:disabled) { border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); color: var(--dsw-alias-label-primary); }
-.dshws-plugins-pill:disabled { opacity: 0.5; cursor: default; }
-.dshws-plugins-pill[data-active='true'] {
-  color: var(--dsw-alias-status-success, #2ea043);
-  border-color: color-mix(in srgb, var(--dsw-alias-status-success, #2ea043) 45%, transparent);
+.dshws-plugins-switch-label { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+/* 左栏「本地」与远程主机之间的分隔线：两组语义不同的入口，靠一条线分开。 */
+.dshws-plugins-divider {
+  height: 1px; margin: 6px 0 8px;
+  background: var(--dsw-alias-border-l2);
 }
 /* 进度 / 错误横幅：比普通 hero 更窄，避免和上方工作区标题抢空间。 */
 .dshws-mem-hero[data-tone='progress'] { border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); }

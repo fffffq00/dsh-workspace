@@ -52,13 +52,24 @@ export function clearAwaiting(): void {
 
 /** 页面初始打开哪个分区（插件代码重载后回到全局配置用）；取一次即清。 */
 let requestedSection: string | null = null
-export function requestSection(section: string): void {
+/** 跳转时连带要选中的对象（例如日志页要定位到哪台主机）。 */
+let requestedTarget: string | null = null
+
+export function requestSection(section: string, target?: string): void {
   requestedSection = section
+  requestedTarget = target ?? null
 }
 export function takeRequestedSection(): string | null {
   const s = requestedSection
   requestedSection = null
   return s
+}
+
+/** 取走跳转时连带的目标（与 takeRequestedSection 成对使用）；没有则 null。 */
+export function takeRequestedTarget(): string | null {
+  const t = requestedTarget
+  requestedTarget = null
+  return t
 }
 
 /**
@@ -67,8 +78,11 @@ export function takeRequestedSection(): string | null {
  * requestSection 只在页面挂载时被消费一次（给代码重载后的跳转用）；
  * 而全局状态条的「查看详情」是在页面**已经挂着**的时候点的，必须走订阅才能切过去。
  * 两套机制共用同一次 requestSection 调用：挂载时用 take，挂载后靠这个监听。
+ *
+ * target 是可选的附加参数（目前只有日志分区用：要定位到哪台主机的 Server 日志）。
+ * 监听者签名保持单参兼容 —— 老调用方 `(s) => setSection(s)` 不受影响。
  */
-type SectionListener = (section: string) => void
+type SectionListener = (section: string, target?: string) => void
 const sectionListeners = new Set<SectionListener>()
 
 export function onSectionRequest(listener: SectionListener): () => void {
@@ -79,16 +93,16 @@ export function onSectionRequest(listener: SectionListener): () => void {
 }
 
 /** 记下目标分区并通知已挂载的页面（没有订阅者时等同 requestSection，留给下次挂载消费）。 */
-export function requestSectionNow(section: string): void {
+export function requestSectionNow(section: string, target?: string): void {
   if (sectionListeners.size === 0) {
     // 页面还没挂载：存起来，等它挂载时 take 一次。
-    requestSection(section)
+    requestSection(section, target)
     return
   }
   // 页面已挂载：直接通知，并且不要留下待消费值 —— 否则下次重新挂载会莫名其妙跳到这个分区。
   for (const listener of [...sectionListeners]) {
     try {
-      listener(section)
+      listener(section, target)
     } catch {
       /* 单个监听失败不影响其它 */
     }

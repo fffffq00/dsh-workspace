@@ -11,7 +11,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Translate } from '../context.js'
 import type { WorkspaceApi } from '../api.js'
-import type { RemoteServerAction, RemoteServerStatusView, WireServerPhase } from '../../wire/remote-server.js'
+import type { RemoteServerAction, RemoteServerStatusView, WireRemoteLogInfo, WireServerPhase } from '../../wire/remote-server.js'
 import { ServerProgress, showsProgress } from './RemoteServerProgress.js'
 import { messageOf } from './useWorkspace.js'
 
@@ -44,7 +44,7 @@ export function RemoteServerPane(props: RemoteServerPaneProps) {
   const { t, api } = props
   const [statuses, setStatuses] = useState<RemoteServerStatusView[]>([])
   const [busy, setBusy] = useState<string | null>(null)
-  const [logs, setLogs] = useState<{ hostKey: string; text: string } | null>(null)
+  const [logs, setLogs] = useState<{ hostKey: string; text: string; info?: WireRemoteLogInfo } | null>(null)
   const [loaded, setLoaded] = useState(false)
   /**
    * 每张卡片的「远端安装代理」草稿（按 hostKey 存）。
@@ -89,7 +89,9 @@ export function RemoteServerPane(props: RemoteServerPaneProps) {
       const result = await api.call('remoteServer', { op: 'action', action, hostKey })
       setStatuses(result.statuses)
       props.onStatuses?.(result.statuses)
-      if (action === 'logs') setLogs({ hostKey, text: result.result?.log ?? '' })
+      if (action === 'logs') {
+        setLogs({ hostKey, text: result.result?.log ?? '', ...(result.result?.logInfo === undefined ? {} : { info: result.result.logInfo }) })
+      }
       if (action === 'sync-plugins') {
         // 逐个安装的意义就在这里：失败只影响单个包，所以要把失败的包名与原因摊开给用户看。
         const report = result.result?.plugins
@@ -199,8 +201,27 @@ export function RemoteServerPane(props: RemoteServerPaneProps) {
 
             {logs !== null && logs.hostKey === status.hostKey ? (
               <div className="dshws-rs-logs">
-                <div className="dshws-rs-logs-title">{t('rs.logs.title', { host: status.hostKey })}</div>
-                <pre className="dshws-mono">{logs.text === '' ? '—' : logs.text}</pre>
+                <div className="dshws-rs-logs-title">
+                  {t('rs.logs.title', { host: status.hostKey })}
+                  {/* 头部元信息：用户最常问「这是哪个文件」「现在还在跑吗」。 */}
+                  <span className="dshws-rs-logs-meta dshws-mono">{logs.info?.path ?? '~/.dsh/remote-server.log'}</span>
+                  {logs.info === undefined ? null : logs.info.running ? (
+                    <span className="dshws-rs-logs-meta" data-tone="ok">
+                      {t('log.remote.running')}
+                      {logs.info.pid === undefined ? '' : ` · PID ${logs.info.pid}`}
+                    </span>
+                  ) : (
+                    <span className="dshws-rs-logs-meta" data-tone="error">
+                      {t('log.remote.stopped')}
+                    </span>
+                  )}
+                  {logs.info?.updatedAt === undefined ? null : (
+                    <span className="dshws-rs-logs-meta">
+                      {t('log.remote.updated')} {logs.info.updatedAt}
+                    </span>
+                  )}
+                </div>
+                <pre className="dshws-mono">{logs.text === '' ? t('log.remote.empty') : logs.text}</pre>
               </div>
             ) : null}
 

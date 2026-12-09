@@ -17,7 +17,8 @@ import { PrefsStore } from './prefs.js'
 import { BindingStore } from './workspace/bindings.js'
 import { PreimageStore } from './agent/preimages.js'
 import { PreviewGrants } from './preview-route.js'
-import { autoUnlockFile, pluginRoot, terminalsFile } from './paths.js'
+import { autoUnlockFile, logsDir, pluginRoot, terminalsFile } from './paths.js'
+import { DEFAULT_LOG_RETENTION_DAYS, FileConnectionLogSink } from './log/sink.js'
 import { AutoUnlockStore, type KeyProtector } from './vault/auto-unlock.js'
 import type { ResolvedTarget } from './types.js'
 import { fileURLToPath } from 'node:url'
@@ -142,7 +143,7 @@ export interface RuntimeOverrides {
  * 组装运行时。index.ts 与测试共用这一份，保证测试覆盖的就是真实运行的装配逻辑。
  */
 export function createRuntime(config: RuntimeConfig, overrides: RuntimeOverrides = {}): WorkspaceRuntime {
-  const log = new ConnectionLog(config.logCapacity)
+  const log = new ConnectionLog(config.logCapacity, new FileConnectionLogSink({ dir: logsDir(), retentionDays: LOG_RETENTION_DAYS }))
   const vault = new Vault()
   const knownHosts = new KnownHosts()
   const pool = new SshPool(knownHosts, log, {
@@ -266,8 +267,54 @@ export function createRuntime(config: RuntimeConfig, overrides: RuntimeOverrides
   return runtime
 }
 
-/** 默认配置，与 index.ts 的 Config schema 默认值保持一致（测试与降级场景使用）。 */
-export const DEFAULT_CONFIG: RuntimeConfig = {
+/**
+ * 远端 Server 宿主的进程级单例。
+ *
+ * 为什么必须挂在模块作用域而不是 `apply()` 的闭包里：
+ * 宿主改任意插件的启用状态都会触发整 profile 的 HMR reconcile。只要本插件的 fiber
+ * 被重建一次，`apply()` 里的 `ctx.effect` teardown 就会执行 —— 闭包里的
+ * `remoteServer.dispose()` 会把所有 SSH 隧道一起拆掉，远程工作区随之变灰、
+ * 用户当前页面断连。把「引导 + 隧道 + 状态」交给进程级单例后：
+ * - 插件重载只是换一个引用，隧道与远端进程原地不动；
+ * - 只有进程退出时才真正释放（宿主没有提供可靠的进程级 teardown 钩子，
+ *   而 SSH 连接会随进程结束被内核回收，不会泄漏到别的进程）。
+ *
+ * 键用 `PluginConfig` 的整体 JSON：配置变了就换一个新实例，避免旧配置的隧道串到新配置上。
+ */
+const remoteServerSingletons = new Map<string, RemoteServerHost>()
+
+/** 连接日志落盘保留天数（按天滚动，超出自动删除）。 */
+const LOG_RETENTION_DAYS = DEFAULT_LOG_RETENTION_DAYS
+
+/**
+ * 取（必要时创建）进程级远端 Server 宿主。
+ *
+ * @param config 本插件配置（作为单例键的一部分）
+ * @param create 首次创建时的工厂
+ */
+export function acquireRemoteServer(config: unknown, create: () => RemoteServerHost): RemoteServerHost {
+  const key = stableKey(config)
+  const existing = remoteServerSingletons.get(key)
+  if (existing !== undefined) return existing
+  const created = create()
+  remoteServerSingletons.set(key, created)
+  return created
+}
+
+/** 配置 → 稳定字符串键（字段顺序不影响结果）。 */
+function stableKey(config: unknown): string {
+  try {
+    return JSON.stringify(config, (_key, value: unknown) => {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return value
+      const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))
+      return Object.fromEntries(entries)
+    })
+  } catch {
+    return String(config)
+  }
+}
+
+/** 默认配置，与 index.ts 的 Config schema 默认值保持一致（测试与降级场景使用）。 */export const DEFAULT_CONFIG: RuntimeConfig = {
   transferConcurrency: 8,
   commandTimeoutMs: 120_000,
   connectTimeoutMs: 20_000,

@@ -16,7 +16,7 @@ import { HostList, type TestState } from './HostList.js'
 import { LogPanel } from './LogPanel.js'
 import { TerminalsPane } from './TerminalsPane.js'
 import { DialogProvider, useDialogs } from './dialogs.js'
-import { takeRequestedSection, onSectionRequest } from './update-flag.js'
+import { takeRequestedSection, takeRequestedTarget, onSectionRequest } from './update-flag.js'
 import { markPanelMounted } from './panel-presence.js'
 import { FilesPane } from './FilesPane.js'
 import { SettingsPane } from './SettingsPane.js'
@@ -76,9 +76,17 @@ function WorkspacePageInner(props: WorkspacePageProps) {
 
   // 插件代码被宿主重载（例如刚装完新版本）后，入口会请求直接打开某个分区（见 update-flag.ts）。
   const [section, setSection] = useState<Section>(() => (takeRequestedSection() as Section | null) ?? 'hosts')
+  /**
+   * 跳转时连带的目标（目前只有日志分区用：要定位到哪台主机的 Server 日志）。
+   * 由「查看详情」传入 hostId，日志面板据此预选主机；面板消费后回调清空。
+   */
+  const [sectionTarget, setSectionTarget] = useState<string | null>(() => takeRequestedTarget())
 
   // 全局状态条的「查看详情」：本页可能已经挂着，必须靠订阅切分区（挂载时的 takeRequestedSection 只跑一次）。
-  useEffect(() => onSectionRequest((next) => setSection(next as Section)), [])
+  useEffect(() => onSectionRequest((next, target) => {
+    setSection(next as Section)
+    setSectionTarget(target ?? null)
+  }), [])
   const [activeTerminal, setActiveTerminal] = useState<string | null>(null)
   const [opening, setOpening] = useState<string | null>(null)
   const [filesHost, setFilesHost] = useState<string | null>(null)
@@ -477,7 +485,16 @@ function WorkspacePageInner(props: WorkspacePageProps) {
 
         {section === 'logs' ? (
           <div className="dshws-scroll">
-            <LogPanel t={t} model={model} hosts={hosts} hostId={selectedId} onHostChange={setSelectedId} />
+            <LogPanel
+              t={t}
+              model={model}
+              hosts={hosts}
+              hostId={selectedId}
+              onHostChange={setSelectedId}
+              focusHostId={sectionTarget}
+              onFocusHandled={() => setSectionTarget(null)}
+              serverStatuses={serverStatuses}
+            />
           </div>
         ) : null}
 

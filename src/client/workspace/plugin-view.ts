@@ -1,82 +1,38 @@
 /*
- * @Description: 「插件」页的纯展示逻辑（分组、勾选状态推导）
+ * @Description: 「插件」页的纯展示逻辑（主机分组、行状态推导）
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/client/workspace/plugin-view.ts
  *
  * 全部是纯函数，方便单测；组件只负责渲染与发请求。
+ *
+ * 语义已从「全量镜像 + 并集继承锁定」改为「远端实际安装清单 + 独立管理」：
+ * 这里不再有「勾选 / 继承 / 额外勾选」的概念，只剩「远端这一行现在是什么状态」。
  */
-import type { RemotePluginGroup, RemotePluginsView } from '../../wire/remote-server.js'
+import type { RemoteHostPluginRow, RemotePluginGroup, RemotePluginsView } from '../../wire/remote-server.js'
 import { UNKNOWN_PLUGIN } from '../../wire/remote-server.js'
 
-/** 白名单勾选状态：未设置（全量）/ 部分勾选 / 全部勾选。 */
-export type WhitelistState = 'all' | 'none' | 'partial'
+/** 某一行在界面上的状态文案键。 */
+export type RowState = 'enabled' | 'disabled' | 'pending'
 
-/**
- * 由「生效白名单」与「候选清单」推出整体勾选状态。
- *
- * `undefined` 表示「未设置 = 全量」，此时所有候选都算勾上（与老行为一致）。
- */
-export function whitelistState(syncPlugins: readonly string[] | undefined, available: readonly string[]): WhitelistState {
-  if (available.length === 0) return 'none'
-  if (syncPlugins === undefined) return 'all'
-  const allowed = new Set(syncPlugins)
-  const checked = available.filter((name) => allowed.has(name)).length
-  if (checked === 0) return 'none'
-  return checked === available.length ? 'all' : 'partial'
+/** 一行插件的展示状态：远端已启用 / 远端已禁用 / 本地自动同步但远端还没装。 */
+export function rowState(row: RemoteHostPluginRow): RowState {
+  return row.enabled ? 'enabled' : 'disabled'
 }
 
-/** 某插件在界面上是否显示为「已勾选」（未设置白名单时一律勾选）。 */
-export function isChecked(syncPlugins: readonly string[] | undefined, name: string): boolean {
-  return syncPlugins === undefined ? true : syncPlugins.includes(name)
+/** 是否允许在界面里切换这一行的启停。 */
+export function canToggle(row: RemoteHostPluginRow): boolean {
+  return row.toggleBlockedReason === undefined
 }
 
-/**
- * 点一次勾选框后的新白名单。
- *
- * 关键：从未设置（全量）状态开始操作时，必须先「具体化成 available 全选」再增删，
- * 否则取消勾选一个会得到 `[那一个]`（语义完全反了）。
- */
-export function togglePlugin(
-  syncPlugins: readonly string[] | undefined,
-  available: readonly string[],
-  name: string,
-  checked: boolean
-): string[] {
-  const base = new Set(syncPlugins === undefined ? available : syncPlugins)
-  if (checked) base.add(name)
-  else base.delete(name)
-  // 保持候选顺序，输出稳定；候选外的名字（历史残留）追加在末尾。
-  const ordered = available.filter((item) => base.has(item))
-  for (const item of base) if (!available.includes(item)) ordered.push(item)
-  return ordered
+/** 是否允许在界面里卸载这一行。 */
+export function canRemove(row: RemoteHostPluginRow): boolean {
+  return row.uninstallBlockedReason === undefined
 }
 
-/** 全选 / 全不选。 */
-export function setAllPlugins(available: readonly string[], checked: boolean): string[] {
-  return checked ? [...available] : []
-}
-
-/** 禁用列表的增删（返回新数组，保持排序稳定）。 */
-export function toggleDisabled(disabled: readonly string[], name: string, enabled: boolean): string[] {
-  const set = new Set(disabled)
-  if (enabled) set.delete(name)
-  else set.add(name)
-  return [...set].sort()
-}
-
-/**
- * 全局排除列表的增删（插件页「加入 / 移出全局排除」快捷按钮用）。
- *
- * 与 `toggleDisabled` 的区别：这里保持插入顺序（不排序），因为设置页里
- * 列表顺序就是用户添加的顺序，排序会让刚加的条目跳位置。
- */
-export function toggleExclude(current: readonly string[], name: string, add: boolean): string[] {
-  const set = new Set(current)
-  if (add) {
-    if (set.has(name)) return [...current]
-    return [...current, name]
-  }
-  return current.filter((item) => item !== name)
+/** 远端列表里已启用 / 已禁用的数量（页头摘要用）。 */
+export function hostCounts(rows: readonly RemoteHostPluginRow[]): { total: number; enabled: number; disabled: number } {
+  const enabled = rows.filter((row) => row.enabled).length
+  return { total: rows.length, enabled, disabled: rows.length - enabled }
 }
 
 /**
@@ -100,11 +56,6 @@ export function splitGroups(groups: readonly RemotePluginGroup[]): {
 export function toolCount(view: RemotePluginsView | undefined): number {
   if (view === undefined) return 0
   return view.groups.reduce((sum, group) => sum + group.tools.length, 0)
-}
-
-/** 该插件是否属于「默认不建议同步」名单（UI 显示提示）。 */
-export function localOnlyReasonOf(view: RemotePluginsView | undefined, name: string): string | undefined {
-  return view?.localOnly.find((entry) => entry.name === name)?.reason
 }
 
 /** 「插件」页左侧的一台远程主机。 */
