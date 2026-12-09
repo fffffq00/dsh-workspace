@@ -55,9 +55,10 @@ import { createProfileSyncSource } from './profile-sync.js'
 import type { ProfileSyncSource, WorkspaceRegistrationTarget } from './bootstrapper.js'
 import { portProbeCommand } from './shell.js'
 import { installWorkspaceOnRemote, registerBundleCommand, type Uploader } from './workspace-install.js'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { normalizeRemotePath } from '../sftp/remote-fs.js'
 import type { RemoteBinding } from '../workspace/bindings.js'
@@ -814,9 +815,43 @@ export function groupToolsByPlugin(
     .sort((a, b) => a.pluginName.localeCompare(b.pluginName))
 }
 
-/** 本插件包根目录（打包后 lib/remote-server/host.js → 上两级）。 */
+/**
+ * 本插件包根目录。
+ *
+ * **不能靠 `import.meta.url` 数目录层数**：tsdown 把整个插件打成单文件
+ * `lib/index.js`，所有模块的 `import.meta.url` 都指向同一个 `lib/index.js`。
+ * 早先这里写 `new URL('../../', …)`（按源码 `src/remote-server/host.ts` 的两层算），
+ * 打包后就变成 `E:\GitHub\` —— `npm pack` 在那里找不到 package.json，
+ * 直接 ENOENT 失败，远端永远装不上本插件、`/_dshws_tools` 恒 404（实测踩过）。
+ *
+ * 可靠做法是从**本包的 package.json 位置**反推：它固定在包根，
+ * 用 createRequire 解析包名自身的清单路径，与构建产物层级无关。
+ */
 function packageRoot(): string {
-  return fileURLToPath(new URL('../../', import.meta.url))
+  // createRequire(...).resolve('<pkg>/package.json') 会命中包根清单；
+  // 若 exports 未暴露 package.json 则回退到「向上找 package.json」。
+  try {
+    const require = createRequire(import.meta.url)
+    const manifest = require.resolve(`${SELF_PACKAGE}/package.json`)
+    return path.dirname(manifest)
+  } catch {
+    let dir = path.dirname(fileURLToPath(import.meta.url))
+    for (let depth = 0; depth < 6; depth += 1) {
+      if (existsSync(path.join(dir, 'package.json'))) {
+        // 排除 profile 的 package.json：它同样有 package.json，但不是本包根。
+        try {
+          const parsed = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) as { name?: unknown }
+          if (parsed.name === SELF_PACKAGE) return dir
+        } catch {
+          // 读不动就继续往上找。
+        }
+      }
+      const parent = path.dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+    throw new Error(`找不到 ${SELF_PACKAGE} 的包根目录（无法定位 package.json）`)
+  }
 }
 
 /** 本地打包用的临时目录（每个进程一个，避免并发 npm pack 撞车）。 */

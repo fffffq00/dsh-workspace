@@ -1187,6 +1187,7 @@ export class RemoteServerBootstrapper {
     const timeout = this.options.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS
     const interval = this.options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
     const deadline = Date.now() + timeout
+    const waitStartedAt = Date.now()
     let lastLog = ''
     // do-while：即使超时预算很小也至少读一次日志，否则失败信息永远是「日志为空」。
     do {
@@ -1203,9 +1204,15 @@ export class RemoteServerBootstrapper {
           hostKey: this.options.hostKey
         }
       }
-      // 日志还在滚动：把最后一行非空内容作为 detail，用户能看出「在动」。
+      // 日志还在滚动：只报「在动」，**不把远端日志原文拼进文案**。
+      // 远端日志行自带 `[时间] [级别]` 前缀，拼进来会变成
+      // `[本地时间] … 等待远端 dsh 就绪：[远端时间] [SYNC] …` 的双层时间戳，非常难读。
+      // 原文留给超时报错时展示（那时它才是关键证据）。
       const tail = tailLines(lastLog, 1)
-      if (tail !== '') step(`等待远端 dsh 就绪：${tail}`, 'launch')
+      if (tail !== '') {
+        const waited = Math.round((Date.now() - waitStartedAt) / 1000)
+        step(`等待远端 dsh 就绪…（已等待 ${waited}s）`, 'launch')
+      }
       if (Date.now() >= deadline) break
       await sleep(interval)
     } while (Date.now() < deadline)

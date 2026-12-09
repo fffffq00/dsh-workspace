@@ -427,7 +427,10 @@ export class RemoteServerService {
             this.lastLoggedStep.set(entry.hostKey, progress.detail)
             const now = Date.now()
             // 上一步的耗时 = 从上一行日志到这一行的时间（引导各阶段的真实节奏）。
-            const durationMs = lastText === undefined ? undefined : now - lastAt
+            // 文案变化太快时（同一毫秒内的连续 step）这个值会是 0ms —— 那只是「两行日志
+            // 之间没花时间」，不是该阶段耗时为 0，所以小于 1ms 时不写，避免误导。
+            const elapsed = lastText === undefined ? undefined : now - lastAt
+            const durationMs = elapsed === undefined || elapsed < 1 ? undefined : elapsed
             this.deps.log?.(
               entry.hostId,
               progress.detail,
