@@ -58,7 +58,7 @@ export interface RemoteServerConfig {
    * 该主机**额外单独勾选**的插件（包名）。
    *
    * 语义（与 `proxy` 一样是**主机级**设置，一次写回该主机下所有 Server 工作区）：
-   * - 最终同步清单 = `本地自动同步清单` ∪ `本字段`（见 `effectiveSyncPlugins`）
+   * - 实际同步清单 = `本地自动同步清单`（`localAutoSyncPlugins`）∪ 本字段
    * - `undefined` / `[]` → 没有任何额外勾选，只用本地自动同步清单
    *
    * 注意名字是历史遗留：V0.6 之前这里表示「白名单」（undefined = 全量）。
