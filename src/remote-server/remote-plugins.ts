@@ -23,7 +23,7 @@ import { ok, readFileCommand, shQuote, withPath, writeFileCommand } from './shel
 import { withRuntime } from './runtime.js'
 import { pruneBundlesCommand } from './workspace-install.js'
 import { SELF_PACKAGE, parseRemoteProfile, type RemoteProfileState } from './plugin-sync.js'
-import { isTarballSpec, parseProfileSnapshot, readProfileSettled, readProfileText, removeLinkedDirCommand, repairDanglingCommand } from './linked-plugins.js'
+import { isTarballSpec, needsRepin, parseProfileSnapshot, readProfileSettled, readProfileText, removeLinkedDirCommand, repairDanglingCommand } from './linked-plugins.js'
 import type { RemoteHostPluginRow } from '../wire/remote-server.js'
 
 /** 远端 web profile 的 package.json。 */
@@ -296,7 +296,7 @@ export function resolveRemoteDshBin(configured: string | undefined): string {
  * 顺序经过刻意设计（每一步都对应一个实测踩过的坑）：
  * 1. **入口拦截**：本插件自身与 DSH 内置组件一律拒绝；
  * 2. **先消除悬空指针**：若 `@yh4922/dsh-workspace` 还挂在已消失的 `file:*.tgz` 上，
- *    pnpm 重算依赖树时会把它一并剔除 —— 必须在 remove 之前改成 `link:`；
+ *    pnpm 重算依赖树时会把它一并剔除 —— 必须在 remove 之前改成 `file:` 目录形态；
  * 3. 从 bundles 摘掉目标（否则进程重启会 `ERR_MODULE_NOT_FOUND`）；
  * 4. `dsh plugin remove` 删依赖与 node_modules；
  * 5. 删掉该插件的解压目录（`~/.dsh/linked-plugins/<pkg>`），远端零残留；
@@ -313,10 +313,13 @@ export async function removeRemotePlugin(
   if (name === SELF_PACKAGE) return { ok: false, reason: '本插件自身由引导器管理，不能在这里卸载。' }
   if (name.startsWith('@deepseek-ai/')) return { ok: false, reason: 'DSH 内置组件不能卸载。' }
 
-  // ① 卸载前先消除悬空指针：这是「卸载 A 却删掉 B」的根因。
+  // ① 卸载前先消除坏 spec：这是「卸载 A 却删掉 B」的根因。
+  //   - `file:*.tgz`：压缩包已消失 → pnpm 重算依赖树时会把它整个剔除；
+  //   - `link:`：不装依赖 → 卸载后重装也起不来（ws/ssh2/socks/zod 缺失）。
+  // 两种情况都先改写成 `file:` 目录形态，让 pnpm 看到的是一个健康的本地包。
   let repairedSelf = false
   const before = parseProfileSnapshot(await readProfileText(shell))
-  if (isTarballSpec(before?.dependencies[SELF_PACKAGE])) {
+  if (needsRepin(before?.dependencies[SELF_PACKAGE])) {
     const repaired = await shell.run(repairDanglingCommand(SELF_PACKAGE), { timeoutMs: 60_000, maxBytes: 64 * 1024 })
     if (ok(repaired) && repaired.stdout.includes('repaired:')) repairedSelf = true
   }

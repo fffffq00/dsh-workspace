@@ -37,13 +37,16 @@ import {
   readRemotePatchText,
   readRemotePlugins,
   removeRemotePlugin,
+  resolveRemoteDshBin,
   toHostRows,
   withPluginDisabled,
   writeRemotePatchText
 } from './remote-plugins.js'
 import {
+  fileAddCommand,
   isHealthyInstall,
-  isTarballSpec,
+  linkNodeModulesCommand,
+  needsRepin,
   parseProbe,
   parseProfileSnapshot,
   probePathsCommand,
@@ -253,17 +256,26 @@ export class RemoteServerHost {
    */
   private async installWorkspace(hostId: string, config: RemoteServerConfig, step: (text: string) => void): Promise<boolean> {
     const shell = this.shellFor(hostId)
-    // 健康检查必须三条同时满足（只看 package.json 字符串会漏掉两种坏状态）：
+    // 健康检查必须四条同时满足（只看 package.json 字符串会漏掉多种坏状态）：
     //   ① dependencies 里有本插件；② bundles 里有它（profile 只加载 bundles，缺了就是端点 404）；
-    //   ③ 依赖目标在远端磁盘上真实存在（`link:` 看目录、`file:` 看文件）。
+    //   ③ spec 不是坏形态（`link:` 不装依赖 / `file:*.tgz` 会随文件消失）；
+    //   ④ 依赖目标在远端磁盘上真实存在。
     // 只查字符串会导致：tgz 被清理后「看起来装好了」，实际 pnpm 已把它剔除，端点恒 404。
     const home = await this.rt.files.home(hostId)
     const snapshot = parseProfileSnapshot(await readProfileText(shell))
     const spec = snapshot?.dependencies[SELF_PACKAGE]
     const target = spec === undefined ? undefined : specTargetPath(spec, home)
-    const probed = target === undefined ? {} : parseProbe((await shell.run(probePathsCommand([target]), { timeoutMs: 20_000 })).stdout)
-    const health = isHealthyInstall(snapshot, SELF_PACKAGE, (path) => probed[path] === true)
-    if (health.healthy) {
+    // 除了目录本身，还要确认「依赖解析路径」接通了：
+    // `file:` 安装后本包是真实目录，Node 从它的实际位置向上找 node_modules，
+    // 找不到 ws/ssh2/socks/zod 就启动失败 —— 只看目录存在会误判为健康。
+    const probeTargets = target === undefined ? [] : [target, `${target}/node_modules`]
+    const probed = probeTargets.length === 0 ? {} : parseProbe((await shell.run(probePathsCommand(probeTargets), { timeoutMs: 20_000 })).stdout)
+    const health = isHealthyInstall(snapshot, SELF_PACKAGE, (path) => {
+      if (path === target) return probed[path] === true
+      return probed[path] === true
+    })
+    const modulesLinked = target !== undefined && probed[`${target}/node_modules`] === true
+    if (health.healthy && modulesLinked) {
       step('远端已安装 dsh-workspace（依赖 / bundles / 目录均正常），跳过安装')
       // 「bundle 顺序」仍要对一遍：老版本装过的机器上本插件排在末尾，
       // 工具归属补丁会晚于 dsh-code-index 装上 → 「未归因工具」全量兜底。
@@ -278,20 +290,35 @@ export class RemoteServerHost {
       }
       return false
     }
-    // 旧安装（file: 指向已消失的 .tgz）→ 先尝试原地迁移成 link:，避免整包重传。
-    if (isTarballSpec(spec) || (spec !== undefined && target !== undefined && probed[target] !== true)) {
-      step(`检测到远端 dsh-workspace 安装不健康（${health.reason ?? 'unknown'}），正在迁移为 link: 安装…`)
+    // 迁移路径：`link:`（不装依赖）或 `file:*.tgz`（文件会消失）→ 原地改写成 file: 目录。
+    // 只有当解压目录真实存在时才可能成功；否则落到下面的完整重装。
+    if (needsRepin(spec) || (spec !== undefined && target !== undefined && probed[target] !== true)) {
+      step(`检测到远端 dsh-workspace 安装不健康（${health.reason ?? 'unknown'}），正在迁移为 file: 目录安装…`)
       const repaired = await shell.run(repairDanglingCommand(SELF_PACKAGE), { timeoutMs: 60_000, maxBytes: 64 * 1024 })
-      if (ok(repaired) && /repaired:|already-linked/.test(repaired.stdout)) {
-        const after = parseProfileSnapshot(await readProfileText(shell))
-        const afterSpec = after?.dependencies[SELF_PACKAGE]
-        const afterTarget = afterSpec === undefined ? undefined : specTargetPath(afterSpec, home)
-        const afterProbe =
-          afterTarget === undefined ? {} : parseProbe((await shell.run(probePathsCommand([afterTarget]), { timeoutMs: 20_000 })).stdout)
-        if (isHealthyInstall(after, SELF_PACKAGE, (path) => afterProbe[path] === true).healthy) {
-          step('远端 dsh-workspace 已迁移为 link: 安装（无需重新上传）')
-          const fixed = await shell.run(registerBundleCommand(SELF_PACKAGE), { timeoutMs: 60_000, maxBytes: 64 * 1024 })
-          return ok(fixed) && fixed.stdout.includes('bundle registered first')
+      if (ok(repaired) && /repaired:|already-pinned/.test(repaired.stdout)) {
+        // 改完 spec 必须重新跑一次 pnpm，让它为 file: 目录解析并安装依赖
+        // （link: → file: 的迁移尤其需要，否则 ws/ssh2/socks/zod 依然缺失）。
+        step('正在重新安装以补齐依赖…')
+        const reinstalled = await shell.run(fileAddCommand(resolveRemoteDshBin(config.dshBin), SELF_PACKAGE, config.proxy), {
+          timeoutMs: 600_000,
+          maxBytes: 512 * 1024
+        })
+        if (!ok(reinstalled)) {
+          step(`依赖补齐失败（将回退到完整重装）：${reinstalled.stderr.trim().split('\n').pop() ?? '（无输出）'}`)
+        } else {
+          // 依赖装好了，还要把解压目录的 node_modules 指回 profile，
+          // 否则 Node 从真实文件位置向上找不到 ws/ssh2/socks/zod。
+          await shell.run(linkNodeModulesCommand(SELF_PACKAGE), { timeoutMs: 20_000 }).catch(() => undefined)
+          const after = parseProfileSnapshot(await readProfileText(shell))
+          const afterSpec = after?.dependencies[SELF_PACKAGE]
+          const afterTarget = afterSpec === undefined ? undefined : specTargetPath(afterSpec, home)
+          const afterProbe =
+            afterTarget === undefined ? {} : parseProbe((await shell.run(probePathsCommand([afterTarget]), { timeoutMs: 20_000 })).stdout)
+          if (isHealthyInstall(after, SELF_PACKAGE, (path) => afterProbe[path] === true).healthy) {
+            step('远端 dsh-workspace 已迁移为 file: 目录安装（依赖已补齐）')
+            const fixed = await shell.run(registerBundleCommand(SELF_PACKAGE), { timeoutMs: 60_000, maxBytes: 64 * 1024 })
+            return ok(fixed)
+          }
         }
       }
       step('原地迁移不可行（解压目录不存在），改为重新上传安装…')

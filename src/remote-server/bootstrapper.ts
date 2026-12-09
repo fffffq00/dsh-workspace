@@ -846,11 +846,12 @@ export class RemoteServerBootstrapper {
   }
 
   /**
-   * 把刚装好的插件「固化」到 link: 持久目录。
+   * 把刚装好的插件「固化」到 `file:` 持久目录。
    *
    * `dsh plugin add <tgz>` 会把依赖记成指向临时目录的 `file:`；那个文件一旦消失，
    * pnpm 下次装卸就会把这个包整个剔除。这里装完立刻复制到
-   * `~/.dsh/linked-plugins/<pkg>` 并改写成 `link:`，从此不再依赖任何压缩包。
+   * `~/.dsh/linked-plugins/<pkg>` 并改写成 `file:` 指向该目录，
+   * pnpm 会为它完整安装依赖，从此不再依赖任何压缩包。
    *
    * 尽力而为：失败只记 step，不把已成功的安装判成失败（下次同步会再试）。
    */
@@ -858,7 +859,7 @@ export class RemoteServerBootstrapper {
     try {
       const result = await this.options.shell.run(pinToLinkedCommand(name), { timeoutMs: 180_000, maxBytes: 64 * 1024 })
       if (ok(result) && result.stdout.includes('pinned:')) {
-        this.progress(`已将 ${name} 固化为 link: 安装（远端不再依赖压缩包）`, 'sync-plugins')
+        this.progress(`已将 ${name} 固化为 file: 目录安装（远端不再依赖压缩包）`, 'sync-plugins')
       }
     } catch {
       // 固化失败不影响本次安装结论。

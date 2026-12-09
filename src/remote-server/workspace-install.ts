@@ -225,8 +225,9 @@ export interface InstallResult {
 /**
  * 在远端安装本插件（幂等：已装同版本时 dsh plugin add 会直接复用）。
  *
- * **tarball 来源走 `link:` 流程**（见 linked-plugins.ts 的说明）：
- * 上传 → 解压到 `~/.dsh/linked-plugins/<pkg>` → 立即删掉 .tgz → `link:` 关联。
+ * **tarball 来源走 `file:` 目录流程**（见 linked-plugins.ts 的说明）：
+ * 上传 → 解压到 `~/.dsh/linked-plugins/<pkg>` → 立即删掉 .tgz → 清 pnpm 旧快照
+ * → `file:` 指向该目录安装（pnpm 会完整解析并安装 ws/ssh2/socks/zod 等依赖）。
  * 这样远端不再有任何 `.tgz`，pnpm 后续装卸不会因为压缩包消失而把本插件连带剔除。
  */
 export async function installWorkspaceOnRemote(options: InstallWorkspaceOptions): Promise<InstallResult> {
@@ -244,7 +245,7 @@ export async function installWorkspaceOnRemote(options: InstallWorkspaceOptions)
     step(`打包完成：${packed.name}（${(packed.size / 1024 / 1024).toFixed(1)} MB），正在上传…`)
     const remotePath = await options.upload(packed.file, packed.name)
     step(`已上传到远端：${remotePath}`)
-    // 解压到持久目录 + 立即删 tgz + link: 关联（远端不留压缩包）。
+    // 解压到持久目录 + 立即删 tgz + 清旧快照 + file: 目录安装（远端不留压缩包）。
     const linked = await linkInstallFromTarball(options.shell, bin, {
       tarballPath: remotePath,
       packageName: SELF_PACKAGE,
@@ -254,7 +255,7 @@ export async function installWorkspaceOnRemote(options: InstallWorkspaceOptions)
     if (!linked.ok) throw new Error(`远端安装 dsh-workspace 失败：${linked.reason ?? '未知原因'}`)
     spec = linkedSpec(SELF_PACKAGE)
   } else {
-    // git / npm 来源：pnpm 自己解析，不需要 link: 中转。
+    // git / npm 来源：pnpm 自己解析，不需要持久目录中转。
     spec = source.kind === 'git' ? source.url : source.spec
     // pnpmPluginArgs：store 必须指向隔离运行时那一份（否则 ERR_PNPM_UNEXPECTED_STORE），
     // 并放行 ssh2 的原生构建脚本（否则 ERR_PNPM_IGNORED_BUILDS 让整条命令失败）。

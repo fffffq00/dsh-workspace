@@ -1,5 +1,5 @@
 /*
- * @Description: link: 持久目录安装 / 迁移 / 清理的单测
+ * @Description: file: 持久目录安装 / 迁移 / 依赖接通 / 清理的单测
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/remote-server/linked-plugins.test.ts
  */
@@ -7,13 +7,17 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_LINKED_DIR_NAME,
   extractCommand,
+  fileAddCommand,
+  invalidateSnapshotCommand,
   isHealthyInstall,
+  isLinkProtocolSpec,
   isLinkedSpec,
   isTarballSpec,
-  linkAddCommand,
+  needsRepin,
   linkedDirName,
   linkedDirPath,
   linkedSpec,
+  linkNodeModulesCommand,
   parseProbe,
   parseProfileSnapshot,
   pinToLinkedCommand,
@@ -45,9 +49,13 @@ describe('linkedDirName', () => {
 })
 
 describe('linkedSpec / linkedDirPath', () => {
-  it('生成 link: 协议串与绝对目录', () => {
-    expect(linkedSpec('@yh4922/dsh-workspace')).toBe('link:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace')
+  it('生成 file: 协议串与绝对目录（指向目录而非 tgz）', () => {
+    expect(linkedSpec('@yh4922/dsh-workspace')).toBe('file:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace')
     expect(linkedDirPath('@yh4922/dsh-workspace')).toBe('$HOME/.dsh/linked-plugins/yh4922__dsh-workspace')
+    // 绝不能是 link: —— 那会让 pnpm 不安装依赖。
+    expect(linkedSpec('@yh4922/dsh-workspace').startsWith('link:')).toBe(false)
+    // 也绝不能以 .tgz 结尾 —— 那会随文件消失而失效。
+    expect(linkedSpec('@yh4922/dsh-workspace').endsWith('.tgz')).toBe(false)
   })
 })
 
@@ -55,7 +63,8 @@ describe('命令构造：必须走 bash + 隔离运行时', () => {
   /** 需要 node / pnpm 的命令：必须同时带 bash 与运行时 PATH。 */
   const needsRuntime: Array<[string, string]> = [
     ['extractCommand', extractCommand('/tmp/x.tgz', 'dsh-code-index')],
-    ['linkAddCommand', linkAddCommand('dsh', 'dsh-code-index')],
+    ['fileAddCommand', fileAddCommand('dsh', 'dsh-code-index')],
+    ['invalidateSnapshotCommand', invalidateSnapshotCommand('dsh-code-index')],
     ['repairDanglingCommand', repairDanglingCommand('@yh4922/dsh-workspace')],
     ['pinToLinkedCommand', pinToLinkedCommand('dsh-code-index')],
     ['probePathsCommand', probePathsCommand(['/a', '/b'])]
@@ -82,10 +91,12 @@ describe('命令构造：必须走 bash + 隔离运行时', () => {
     expect(command).toContain('--strip-components=1')
   })
 
-  it('linkAddCommand 用双引号让 $HOME 在远端展开（单引号会原样保留）', () => {
-    const command = linkAddCommand('dsh', 'dsh-code-index')
-    expect(command).toContain('"dsh-code-index@link:$HOME/.dsh/linked-plugins/dsh-code-index"')
-    expect(command).not.toContain("'dsh-code-index@link:")
+  it('fileAddCommand 用 file: 指向目录，且双引号让 $HOME 在远端展开', () => {
+    const command = fileAddCommand('dsh', 'dsh-code-index')
+    expect(command).toContain('"dsh-code-index@file:$HOME/.dsh/linked-plugins/dsh-code-index"')
+    expect(command).not.toContain("'dsh-code-index@file:")
+    // 绝不能退化成 link:（那会不安装依赖，ws/ssh2/socks/zod 全缺）。
+    expect(command).not.toContain('@link:')
   })
 
   it('removeRemoteFileCommand 删掉上传的压缩包', () => {
@@ -94,10 +105,17 @@ describe('命令构造：必须走 bash + 隔离运行时', () => {
 })
 
 describe('spec 判定', () => {
-  it('isLinkedSpec 只认 link:', () => {
-    expect(isLinkedSpec('link:/a/b')).toBe(true)
-    expect(isLinkedSpec('file:/a/b.tgz')).toBe(false)
+  it('isLinkedSpec 认 file: 目录，排除 link: 与 .tgz', () => {
+    expect(isLinkedSpec('file:/home/u/.dsh/linked-plugins/dsh-code-index')).toBe(true)
+    expect(isLinkedSpec('file:/root/x.tgz')).toBe(false)
+    expect(isLinkedSpec('link:/a/b')).toBe(false)
     expect(isLinkedSpec(undefined)).toBe(false)
+  })
+
+  it('isLinkProtocolSpec 识别需要迁移的 link:', () => {
+    expect(isLinkProtocolSpec('link:/a/b')).toBe(true)
+    expect(isLinkProtocolSpec('file:/a/b')).toBe(false)
+    expect(isLinkProtocolSpec(undefined)).toBe(false)
   })
 
   it('isTarballSpec 只认指向 .tgz 的 file:', () => {
@@ -106,6 +124,18 @@ describe('spec 判定', () => {
     expect(isTarballSpec('link:/a/b')).toBe(false)
     expect(isTarballSpec('^0.14.1')).toBe(false)
     expect(isTarballSpec(undefined)).toBe(false)
+  })
+
+  it('needsRepin：link: 与 file:*.tgz 都必须重装，file: 目录不用', () => {
+    // link: 不装依赖 → 必须迁移
+    expect(needsRepin('link:/home/u/.dsh/linked-plugins/yh4922__dsh-workspace')).toBe(true)
+    // tgz 会消失 → 必须迁移
+    expect(needsRepin('file:/root/.dsh/remote-server-staging/x.tgz')).toBe(true)
+    // 正确的持久目录形态 → 不需要
+    expect(needsRepin('file:/home/u/.dsh/linked-plugins/yh4922__dsh-workspace')).toBe(false)
+    // registry 版本号 → 不需要
+    expect(needsRepin('^0.14.2')).toBe(false)
+    expect(needsRepin(undefined)).toBe(false)
   })
 })
 
@@ -140,11 +170,11 @@ describe('parseProfileSnapshot', () => {
   })
 })
 
-describe('isHealthyInstall（三条同时满足才算健康）', () => {
+describe('isHealthyInstall（四条同时满足才算健康）', () => {
   const name = '@yh4922/dsh-workspace'
-  const spec = 'link:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace'
+  const spec = 'file:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace'
 
-  it('依赖 / bundles / 目标存在 → 健康', () => {
+  it('依赖 / bundles / file: 目录 / 目标存在 → 健康', () => {
     const snapshot = { dependencies: { [name]: spec }, bundles: [name] }
     expect(isHealthyInstall(snapshot, name, () => true)).toEqual({ healthy: true })
   })
@@ -168,17 +198,30 @@ describe('isHealthyInstall（三条同时满足才算健康）', () => {
     expect(isHealthyInstall(undefined, name, () => true)).toEqual({ healthy: false, reason: 'no-profile' })
   })
 
-  it('旧 file:*.tgz 依赖（文件已消失）判为不健康', () => {
+  it('旧 file:*.tgz 依赖判为不健康（bad-spec，不看文件是否存在）', () => {
     const oldSpec = 'file:/root/.dsh/remote-server-staging/yh4922-dsh-workspace-0.14.0.tgz'
     const snapshot = { dependencies: { [name]: oldSpec }, bundles: [name] }
-    // 模拟「文件已不存在」：exists 恒 false
-    expect(isHealthyInstall(snapshot, name, () => false)).toEqual({ healthy: false, reason: 'missing-target' })
+    // 即使是「文件还在」，tgz 形态本身就是坏状态：随时会被清理。
+    expect(isHealthyInstall(snapshot, name, () => true)).toEqual({ healthy: false, reason: 'bad-spec' })
+  })
+
+  it('【关键】link: 依赖判为不健康，即使目录存在且 bundles 也在', () => {
+    // 这正是线上事故：link: 目录真实存在、bundles 齐全，
+    // 但 pnpm 从没为它装过 ws/ssh2/socks/zod → 远端启动 ERR_MODULE_NOT_FOUND。
+    const linkSpec = 'link:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace'
+    const snapshot = { dependencies: { [name]: linkSpec }, bundles: [name] }
+    expect(isHealthyInstall(snapshot, name, () => true)).toEqual({ healthy: false, reason: 'bad-spec' })
+  })
+
+  it('registry 版本号视为健康（pnpm 自己解析，不存在本地目录问题）', () => {
+    const snapshot = { dependencies: { [name]: '^0.14.2' }, bundles: [name] }
+    expect(isHealthyInstall(snapshot, name, () => true)).toEqual({ healthy: true })
   })
 })
 
 describe('readProfileSettled（规避 pnpm 写入中间态）', () => {
   const SELF = '@yh4922/dsh-workspace'
-  const SELF_LINK = 'link:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace'
+  const SELF_LINK = 'file:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace'
 
   const profile = (deps: Record<string, string>, bundles: string[]): string =>
     JSON.stringify({ dependencies: deps, dsh: { profile: { bundles } } })
@@ -232,6 +275,43 @@ describe('readProfileSettled（规避 pnpm 写入中间态）', () => {
     const snapshot = await readProfileSettled(shell, SELF, { delayMs: 1 })
     expect(snapshot?.dependencies[SELF]).toBe(SELF_LINK)
     expect(reads()).toBe(2)
+  })
+})
+
+describe('linkNodeModulesCommand（接通依赖解析路径）', () => {
+  const command = linkNodeModulesCommand('@yh4922/dsh-workspace')
+  /** 脚本以 base64 交给远端 node 执行，断言前先解码出明文。 */
+  const decoded = (): string => {
+    const match = /printf %s (\S+) \| base64 -d/.exec(command)
+    expect(match).not.toBeNull()
+    return Buffer.from(match![1]!, 'base64').toString('utf8')
+  }
+
+  it('走 bash + 隔离运行时（需要 node）', () => {
+    expect(command).toContain('bash -s')
+    expect(command).toContain('DSHWS_RUNTIME_ROOT/node/bin')
+  })
+
+  it('同时处理运行时依赖（profile）与 peer 依赖（dsh 自带）两个来源', () => {
+    const text = decoded()
+    // 运行时依赖：ws/ssh2/socks/zod 装在 profile 的 node_modules
+    expect(text).toContain('.dsh/profiles/web/node_modules')
+    // peer 依赖：@deepseek-ai/cordis 等由宿主 DSH 提供
+    expect(text).toContain('@deepseek-ai/dsh/package.json')
+    expect(text).toContain('npm/lib/node_modules')
+  })
+
+  it('逐条建软链而非整体软链（两边都有 @deepseek-ai/ 会互相覆盖）', () => {
+    const text = decoded()
+    expect(text).toContain('symlinkSync')
+    // 必须处理 scope 目录（@xxx）的子项
+    expect(text).toContain("entry.startsWith('@')")
+    // 已存在的跳过，保证 profile 优先、dsh 只补缺
+    expect(text).toContain('if (fs.existsSync(dest)) continue')
+  })
+
+  it('跳过 pnpm 内部目录，避免把 .pnpm 也链进去', () => {
+    expect(decoded()).toContain("'.pnpm'")
   })
 })
 

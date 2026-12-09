@@ -145,7 +145,7 @@ describe('withPluginDisabled', () => {
 
 describe('removeRemotePlugin 前置保护与后置校验', () => {
   const SELF = '@yh4922/dsh-workspace'
-  const SELF_LINK = `link:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace`
+  const SELF_LINK = 'file:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace'
 
   /** 造一个假 shell：记录命令，按 pattern 返回预设输出。 */
   function fakeShell(handlers: Array<{ match: RegExp; stdout?: string; code?: number }>): {
@@ -197,11 +197,11 @@ describe('removeRemotePlugin 前置保护与后置校验', () => {
     expect((await removeRemotePlugin(shell, undefined, 'a b')).ok).toBe(false)
   })
 
-  it('【根因修复】悬空 file: 依赖在 remove 之前先被迁移为 link:', async () => {
+  it('【根因修复】悬空 file:*.tgz 依赖在 remove 之前先被迁移为 file: 目录', async () => {
     const dangling = 'file:/root/.dsh/remote-server-staging/yh4922-dsh-workspace-0.14.0.tgz'
     const { shell, commands } = fakeShell([
       { match: /cat "\$HOME\/\.dsh\/profiles\/web\/package\.json"/, stdout: profile({ [SELF]: dangling, 'dsh-code-index': '^0.14.1' }, [SELF, 'dsh-code-index']) },
-      { match: /repair-dangling\.cjs/, stdout: 'repaired:file:/x.tgz -> link:/y' }
+      { match: /repair-dangling\.cjs/, stdout: 'repaired:file:/x.tgz -> file:/y' }
     ])
     await removeRemotePlugin(shell, undefined, 'dsh-code-index')
     const repairIndex = commands.findIndex((c) => c.includes('repair-dangling.cjs'))
@@ -210,7 +210,22 @@ describe('removeRemotePlugin 前置保护与后置校验', () => {
     expect(removeIndex).toBeGreaterThan(repairIndex)
   })
 
-  it('依赖已是 link: 时不触发迁移', async () => {
+  it('【关键】link: 依赖（不装依赖的坏状态）在 remove 之前也必须被迁移', async () => {
+    // link: 目录真实存在、bundles 齐全，但 pnpm 从没装过 ws/ssh2/socks/zod。
+    // 卸载前不修好，卸载后重装依然起不来。
+    const linkSpec = 'link:$HOME/.dsh/linked-plugins/yh4922__dsh-workspace'
+    const { shell, commands } = fakeShell([
+      { match: /cat "\$HOME\/\.dsh\/profiles\/web\/package\.json"/, stdout: profile({ [SELF]: linkSpec, 'dsh-code-index': '^0.14.1' }, [SELF, 'dsh-code-index']) },
+      { match: /repair-dangling\.cjs/, stdout: 'repaired:link:/y -> file:/y' }
+    ])
+    await removeRemotePlugin(shell, undefined, 'dsh-code-index')
+    const repairIndex = commands.findIndex((c) => c.includes('repair-dangling.cjs'))
+    const removeIndex = commands.findIndex((c) => c.includes('plugin --profile web remove'))
+    expect(repairIndex).toBeGreaterThan(-1)
+    expect(removeIndex).toBeGreaterThan(repairIndex)
+  })
+
+  it('依赖已是正确的 file: 目录时不触发迁移', async () => {
     const { shell, commands } = fakeShell([
       { match: /cat "\$HOME\/\.dsh\/profiles\/web\/package\.json"/, stdout: profile({ [SELF]: SELF_LINK, 'dsh-code-index': '^0.14.1' }, [SELF, 'dsh-code-index']) }
     ])
