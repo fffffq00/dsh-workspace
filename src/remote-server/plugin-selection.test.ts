@@ -10,7 +10,6 @@ import { describe, expect, it } from 'vitest'
 import {
   disabledPluginSet,
   normalizeServerConfig,
-  pluginEnabled,
   pluginListOf,
   PLUGIN_LIST_MAX,
   serializeServerConfig
@@ -72,13 +71,11 @@ describe('禁用列表语义', () => {
 
   it('未设置 = 空集合（全部启用）', () => {
     expect(disabledPluginSet(undefined).size).toBe(0)
-    expect(pluginEnabled(undefined, 'anything')).toBe(true)
   })
 
-  it('命中禁用集合的插件为 false', () => {
+  it('命中禁用集合的插件在集合内', () => {
     expect(disabledPluginSet(config).has('dsh-code-graph')).toBe(true)
-    expect(pluginEnabled(config, 'dsh-code-graph')).toBe(false)
-    expect(pluginEnabled(config, 'dsh-code-index')).toBe(true)
+    expect(disabledPluginSet(config).has('dsh-code-index')).toBe(false)
   })
 
   it('禁用列表不写进序列化（空数组 = 没有禁用项）', () => {

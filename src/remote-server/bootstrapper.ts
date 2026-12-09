@@ -1320,11 +1320,4 @@ function splitOnce(text: string, separator: string): [string, string?] {
   return [text.slice(0, index), text.slice(index + separator.length)]
 }
 
-/** 供测试直接调用的命令构造器。 */
-export const __internals = {
-  DEFAULT_SHELL_TIMEOUT_MS,
-  PORT_MIN,
-  PORT_MAX
-}
-
 export type { ShellResult }

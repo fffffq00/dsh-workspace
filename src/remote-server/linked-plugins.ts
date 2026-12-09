@@ -487,11 +487,6 @@ export function parseProbe(stdout: string): Record<string, boolean> {
   }
 }
 
-/** 写回远端 profile package.json 的完整命令（迁移 / 修复用）。 */
-export function writeProfileCommand(content: string): string {
-  return writeFileCommand(PROFILE_PACKAGE, content)
-}
-
 /** 一次「解压 + 安装 + 删 tgz」的结果。 */
 export interface LinkInstallResult {
   ok: boolean

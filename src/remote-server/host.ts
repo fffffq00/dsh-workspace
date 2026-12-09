@@ -804,11 +804,6 @@ export class RemoteServerHost {
 
 export type { ServerStatus }
 
-/** 供测试与网关使用的纯函数：把远程路径规范成 POSIX（绝不落到本地 fs）。 */
-export function posixRemotePath(input: string): string {
-  return normalizeRemotePath(input)
-}
-
 /**
  * 把远端工具清单按插件聚合（「插件」页的卡片数据）。
  *

@@ -584,11 +584,6 @@ export interface BashBackgroundValue {
 
 export type BashResult = BashValue | BashBackgroundValue
 
-/** 前台结果收窄（后台分支没有 exitCode / stdout 这些字段）。 */
-export function isForegroundBash(value: BashResult): value is BashValue {
-  return value.kind === 'foreground'
-}
-
 export async function remoteBash(env: RemoteToolEnv, args: BashArgs, exec: ToolExec): Promise<BashResult> {
   if (typeof args.command !== 'string' || args.command.trim().length === 0) throw new Error('invalid command: expected a non-empty string')
   if (typeof args.description !== 'string' || args.description.trim().length === 0) {

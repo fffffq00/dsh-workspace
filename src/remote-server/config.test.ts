@@ -5,14 +5,12 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  DEFAULT_SERVER_CONFIG,
   disabledPluginSet,
   hostKeyOf,
   looksLikeWindowsPath,
   normalizeServerConfig,
   shouldRegisterWorkspace,
   shouldSyncProfile,
-  toggleExcludePlugin,
   type RemoteServerConfig
 } from './config.js'
 
@@ -44,8 +42,8 @@ describe('同步开关判定', () => {
     expect(shouldRegisterWorkspace(disabled)).toBe(false)
   })
 
-  it('默认配置与判定一致', () => {
-    const config = { ...DEFAULT_SERVER_CONFIG }
+  it('显式开启两项时同步', () => {
+    const config: RemoteServerConfig = { enabled: true, submode: 'full-proxy', autoSyncProfile: true, autoRegisterWorkspace: true }
     expect(shouldSyncProfile(config)).toBe(true)
     expect(shouldRegisterWorkspace(config)).toBe(true)
   })
@@ -103,15 +101,6 @@ describe('路径与主机键工具', () => {
 })
 
 describe('全局默认排除清单', () => {
-  const defaults = ['dsh-free-search', 'billion-context']
-
-  it('toggleExcludePlugin 增删去重且保持顺序', () => {
-    expect(toggleExcludePlugin(defaults, 'dsh-skill-hub', true)).toEqual([...defaults, 'dsh-skill-hub'])
-    expect(toggleExcludePlugin(defaults, 'dsh-free-search', true)).toEqual(defaults)
-    expect(toggleExcludePlugin(defaults, 'dsh-free-search', false)).toEqual(['billion-context'])
-    expect(toggleExcludePlugin(defaults, '  ', true)).toEqual(defaults)
-  })
-
   it('disabledPluginSet 与工作区禁用集合为空', () => {
     expect(disabledPluginSet(undefined).size).toBe(0)
     expect(disabledPluginSet({ enabled: true, submode: 'tool-offload', disabledPlugins: ['x'] }).has('x')).toBe(true)

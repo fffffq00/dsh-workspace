@@ -75,24 +75,6 @@ export function parseLaunchInfo(log: string): LaunchInfo | undefined {
   return undefined
 }
 
-/** 日志里的错误征兆（用于启动失败时给出可读原因）。 */
-const FATAL_PATTERNS = [
-  /engines?\.node/i,
-  /Unsupported engine/i,
-  /requires? Node(?:\.js)? (?:version )?v?\d/i,
-  /Cannot find module/i,
-  /EADDRINUSE/i,
-  /EACCES/i,
-  /command not found/i,
-  /npm ERR!/i,
-  /Error:/
-]
-
-/** 日志里是否已经出现致命错误。 */
-export function looksFailed(log: string): boolean {
-  return FATAL_PATTERNS.some((re) => re.test(log))
-}
-
 /** 取日志最后 n 行（启动失败时抛给前端）。 */
 export function tailLines(text: string, n = 30): string {
   const lines = text.replace(/\r\n/g, '\n').split('\n')
@@ -208,34 +190,6 @@ export function isLiveDshProcess(probe: ProcessProbe): boolean {
 
 /** 日志级别（写在时间戳后面的方括号里）。 */
 export type RemoteLogLevel = 'INFO' | 'WARN' | 'ERROR' | 'SYNC' | 'EXIT'
-
-/**
- * 给日志补时间戳时用的 shell 过滤器。
- *
- * 仅作为**旧路径**保留（现在的守护进程由 `detachedLauncherScript` 拉起，时间戳在
- * 启动器里加）。守护进程的 stdout 是逐块到达的，直接 `>>` 落盘会得到一堆没有日期的碎片，
- * 所以才有了这个「逐行读 → 加 `[YYYY-MM-DD HH:mm:ss] [LEVEL]` → 落盘」的过滤器。
- *
- * 注意：**不要把它接成 `dsh web | 过滤器 &`**。管道右侧是一个独立进程，
- * `$!` 拿到的是过滤器而不是 dsh web，且 SSH 断开时 SIGHUP 只保证送到 nohup 那一个进程，
- * 过滤器被带走后 dsh web 写管道就会 SIGPIPE 死掉（实测表现为「拉起失败（1049741）」）。
- */
-export function timestampFilterCommand(nodeBin: string): string {
-  const script =
-    'const f=require("fs");let buf="";' +
-    'const pad=(n)=>String(n).padStart(2,"0");' +
-    'const stamp=()=>{const d=new Date();return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+" "+pad(d.getHours())+":"+pad(d.getMinutes())+":"+pad(d.getSeconds())};' +
-    'const emit=(line)=>{const lvl=/^\\s*(error|fatal|err)\\b/i.test(line)?"ERROR":/^\\s*(warn|warning)\\b/i.test(line)?"WARN":"INFO";process.stdout.write("["+stamp()+"] ["+lvl+"] "+line+"\\n")};' +
-    'process.stdin.setEncoding("utf8");' +
-    'process.stdin.on("data",(c)=>{buf+=c;let i;while((i=buf.indexOf("\\n"))>=0){emit(buf.slice(0,i));buf=buf.slice(i+1)}});' +
-    'process.stdin.on("end",()=>{if(buf.trim()!=="")emit(buf)});'
-  return (
-    `if [ -x ${nodeBin} ]; then ${nodeBin} -e ${shQuoteJs(script)}; ` +
-    `elif awk -W version 2>/dev/null | grep -q GNU; then awk '{ print strftime("[%Y-%m-%d %H:%M:%S] [INFO]"), $0; fflush() }'; ` +
-    `elif command -v perl >/dev/null 2>&1; then perl -pe 'BEGIN{STDOUT->autoflush(1)} $_ = localtime()." [INFO] ".$_'; ` +
-    'fi'
-  )
-}
 
 /** 脱离启动器的输入。 */
 export interface DetachedLaunchSpec {
@@ -429,16 +383,6 @@ export function parseLogLine(line: string): ParsedLogLine {
     ...(level === undefined ? {} : { level }),
     text: line.slice(match[0].length)
   }
-}
-
-/** 日志尾部里最后一个有效时间戳（日志头部「最后更新」用）。 */
-export function lastLogTimestamp(text: string): string | undefined {
-  const lines = text.split('\n')
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const parsed = parseLogLine(lines[i] as string)
-    if (parsed.at !== undefined) return parsed.at
-  }
-  return undefined
 }
 
 /** 给一行宿主侧日志补前缀（同步 / 连接日志统一格式）。 */

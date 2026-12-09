@@ -122,16 +122,6 @@ export interface KnownHostKey {
   addedAt: string
 }
 
-/** 远程工作区绑定：workspaceId 是宿主分配的稳定 UUID。 */
-export interface WorkspaceBinding {
-  workspaceId: string
-  hostId: string
-  remotePath: string
-  /** 本地目录（满足宿主 realpath 硬约束），位于 ~/.dsh/workspaces/ 下。 */
-  localPath: string
-  createdAt: string
-}
-
 /** 连接日志条目。失败必须逐条可见，禁止静默吞掉。 */
 export interface ConnectionLogEntry {
   id: string

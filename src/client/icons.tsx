@@ -60,15 +60,6 @@ export function IconPlus(props: IconProps) {
   )
 }
 
-export function IconEdit(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <path d="M10.5 2.8l2.7 2.7L6 12.7 2.8 13.2l.5-3.2 7.2-7.2z" />
-      <path d="M9 4.3l2.7 2.7" />
-    </Svg>
-  )
-}
-
 export function IconTrash(props: IconProps) {
   return (
     <Svg {...props}>

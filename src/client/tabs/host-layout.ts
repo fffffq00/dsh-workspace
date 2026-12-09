@@ -118,23 +118,6 @@ export function allPanes(layout: LayoutLike): PaneNodeLike[] {
   return out
 }
 
-/** 标签所在窗格。 */
-export function paneOf(layout: LayoutLike, tabId: string): PaneNodeLike | undefined {
-  return allPanes(layout).find((p) => p.tabs.includes(tabId))
-}
-
-/** 宿主能力探测结果：决定菜单项与排序 / 补开是否可用。 */
-export interface HostCaps {
-  /** 能读到会话布局（窗格 + 顺序）。 */
-  layout: boolean
-  /** 能重排（store.actions.placeTab）。 */
-  place: boolean
-  /** 能按会话关闭（closeIn）。 */
-  closeIn: boolean
-  /** 能按会话打开（openResourceIn + openTabIn）。 */
-  openIn: boolean
-}
-
 /** 取会话的布局仓库；拿不到返回 undefined。 */
 export function storeOf(right: SidebarRightLike | undefined, sessionId: string): StoreLike | undefined {
   try {
@@ -155,16 +138,6 @@ export function readLayout(right: SidebarRightLike | undefined, sessionId: strin
     return asLayout(store.getSnapshot()?.bySession?.[sessionId]?.layout)
   } catch {
     return undefined
-  }
-}
-
-export function capsOf(right: SidebarRightLike | undefined, sessionId: string): HostCaps {
-  const store = storeOf(right, sessionId)
-  return {
-    layout: readLayout(right, sessionId) !== undefined,
-    place: store !== undefined && isFn(store.actions, 'placeTab'),
-    closeIn: isFn(right, 'closeIn'),
-    openIn: isFn(right, 'openResourceIn') && isFn(right, 'openTabIn')
   }
 }
 

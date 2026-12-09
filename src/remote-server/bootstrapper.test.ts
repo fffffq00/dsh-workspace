@@ -5,19 +5,14 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  AGENTLESS_CONFIG,
-  connectionModeOf,
   filterWindowsPaths,
   hostKeyOf,
   looksLikeWindowsPath,
-  normalizeHostKey,
   normalizeServerConfig,
-  serializeServerConfig,
-  serverEnabled
+  serializeServerConfig
 } from './config.js'
 import {
   isLiveDshProcess,
-  looksFailed,
   parseLaunchInfo,
   parseNodeVersion,
   parseProcessProbe,
@@ -77,14 +72,11 @@ describe('配置归一', () => {
     expect(normalizeServerConfig(undefined)).toBeUndefined()
     expect(normalizeServerConfig(null)).toBeUndefined()
     expect(normalizeServerConfig('nope')).toBeUndefined()
-    expect(serverEnabled(undefined)).toBe(false)
-    expect(connectionModeOf(undefined)).toBe('agentless')
   })
 
   it('缺省 submode 是 full-proxy，enabled 缺省为 true', () => {
     expect(normalizeServerConfig({})).toEqual({ enabled: true, submode: 'full-proxy' })
     expect(normalizeServerConfig({ enabled: false })).toEqual({ enabled: false, submode: 'full-proxy' })
-    expect(connectionModeOf(AGENTLESS_CONFIG)).toBe('agentless')
   })
 
   it('非法端口 / 空字符串字段被丢弃，其余原样保留', () => {
@@ -130,16 +122,9 @@ describe('主机键（单主机多工作区复用的判据）', () => {
   })
 
   it('同机不同写法得到同一个键', () => {
-    const a = normalizeHostKey('root@10.7.30.150:32093')
-    const b = normalizeHostKey('ROOT@10.7.30.150:32093')
-    const c = hostKeyOf({ hostname: '10.7.30.150', port: 32093, username: 'root' })
+    const a = hostKeyOf({ hostname: '10.7.30.150', port: 32093, username: 'root' })
+    const b = hostKeyOf({ hostname: '10.7.30.150', port: 32093, username: 'ROOT' })
     expect(a).toBe(b)
-    expect(a).toBe(c)
-  })
-
-  it('缺省端口 / 用户补默认值', () => {
-    expect(normalizeHostKey('alice@box')).toBe('alice@box:22')
-    expect(normalizeHostKey('box:2222')).toBe('root@box:2222')
   })
 })
 
@@ -195,8 +180,6 @@ describe('日志解析（端口 / token）', () => {
   })
 
   it('识别致命错误并截取最后 N 行', () => {
-    const log = 'a\nb\nCannot find module @deepseek-ai/dsh\nc'
-    expect(looksFailed(log)).toBe(true)
     expect(tailLines('1\n2\n3\n4', 2)).toBe('3\n4')
     expect(tailLines('', 5)).toBe('')
   })

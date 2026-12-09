@@ -29,14 +29,6 @@ export interface WorkspaceState {
   pinnedSessionIds: string[]
 }
 
-export type WorkspaceFrame =
-  | { type: 'baseline' | 'replace'; value: Partial<WorkspaceState> }
-  | { type: 'upsert'; workspace: WorkspaceItem }
-  | { type: 'remove'; workspaceId: string }
-  | { type: 'order'; workspaceIds: string[] }
-  | { type: 'archived'; archivedSessionIds: string[] }
-  | { type: 'pinned'; pinnedSessionIds: string[] }
-
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 
 function normItem(raw: unknown): WorkspaceItem | undefined {

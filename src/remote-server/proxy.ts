@@ -25,9 +25,6 @@ import type { Duplex } from 'node:stream'
 /** 代理路由前缀（不带结尾斜杠，与 webserver 的前缀匹配规则一致）。 */
 export const REMOTE_PROXY_PREFIX = '/dsh-workspace/remote'
 
-/** 远端 tool-offload 端点前缀（由远端本插件的卸载服务提供）。 */
-export const OFFLOAD_TOOLS_PREFIX = '/dshws-tools'
-
 /** 需要从请求头里剔除的逐跳头（RFC 7230 §6.1）。 */
 const HOP_BY_HOP = new Set([
   'connection',

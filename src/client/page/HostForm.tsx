@@ -344,6 +344,3 @@ export function HostForm(props: HostFormProps) {
     </Modal>
   )
 }
-
-/** 供外部复用的「+」图标，避免各处重复 import。 */
-export const PlusIcon = IconPlus

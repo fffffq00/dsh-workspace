@@ -315,12 +315,6 @@ export function useSessionList(): SessionMeta[] {
   return useSyncExternalStore(subscribe, () => snapshot.list)
 }
 
-/** 任一会话摘要（含空白 / 子代理会话）；未加载到时 undefined。 */
-export function getSessionMeta(id: string): SessionMeta | undefined {
-  init()
-  return allMap.get(id)
-}
-
 export function useSessionMeta(id: string): SessionMeta | undefined {
   return useSyncExternalStore(subscribe, () => allMap.get(id))
 }

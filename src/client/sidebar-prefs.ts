@@ -34,11 +34,6 @@ export function getSidebarPrefs(): SidebarPrefs {
   return current
 }
 
-/** 是否已从宿主取回过（取回前是默认值）。 */
-export function sidebarPrefsLoaded(): boolean {
-  return loaded
-}
-
 export function subscribeSidebarPrefs(listener: () => void): () => void {
   listeners.add(listener)
   return () => {

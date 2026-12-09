@@ -20,16 +20,10 @@
 /** 运行时根目录（远端，含 `$HOME`，由远端 shell 展开）。 */
 export const RUNTIME_ROOT = '$HOME/.dsh/dsh-workspace'
 export const RUNTIME_NODE_DIR = `${RUNTIME_ROOT}/node`
-export const RUNTIME_NPM_DIR = `${RUNTIME_ROOT}/npm`
-export const RUNTIME_NPM_CACHE = `${RUNTIME_ROOT}/.npm-cache`
 export const RUNTIME_PNPM_HOME = `${RUNTIME_ROOT}/pnpm`
-export const RUNTIME_TMP_DIR = `${RUNTIME_ROOT}/tmp`
 
 /** 隔离运行时的可执行文件路径（远端，含 `$HOME`）。 */
 export const RUNTIME_NODE_BIN = `${RUNTIME_NODE_DIR}/bin/node`
-export const RUNTIME_NPM_BIN = `${RUNTIME_NODE_DIR}/bin/npm`
-export const RUNTIME_NPX_BIN = `${RUNTIME_NODE_DIR}/bin/npx`
-export const RUNTIME_PNPM_BIN = `${RUNTIME_PNPM_HOME}/bin/pnpm`
 
 /** Node 官方发行版的下载源（只取 latest-v24.x，避免硬编码具体小版本）。 */
 export const NODE_DIST_BASE = 'https://nodejs.org/dist/latest-v24.x'
@@ -103,11 +97,6 @@ export function pnpmPluginArgs(): string {
   return `${pnpmStoreArgs()} ${pnpmBuildArgs()}`
 }
 
-/** 只用于「找系统工具」的 PATH（安装 Node 之前、下载解压阶段用）。 */
-export function systemPathEnv(): string {
-  return 'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'
-}
-
 /** 把隔离运行时环境注入一段脚本（不带代理）。 */
 export function withRuntime(script: string): string {
   return `${runtimeEnv()}; ${script}`
@@ -129,11 +118,6 @@ export function nodeArchOf(uname: string): 'x64' | 'arm64' | undefined {
 /** Node 发行版 tarball 的文件名（version 形如 `v24.9.0`）。 */
 export function nodeTarballName(arch: 'x64' | 'arm64', version: string): string {
   return `node-${version}-linux-${arch}.tar.gz`
-}
-
-/** 下载 URL。 */
-export function nodeDownloadUrl(arch: 'x64' | 'arm64', version: string): string {
-  return `${NODE_DIST_BASE}/${nodeTarballName(arch, version)}`
 }
 
 /**

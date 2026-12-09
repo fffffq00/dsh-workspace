@@ -281,11 +281,3 @@ export async function installWorkspaceOnRemote(options: InstallWorkspaceOptions)
   step('远端 dsh-workspace 安装完成')
   return { installed: true, detail: spec }
 }
-
-/** 构造一个基于 SFTP 的上传器（真机用）。 */
-export function createSftpUploader(upload: (source: Readable, remoteName: string) => Promise<string>): Uploader {
-  return async (localFile, remoteName) => {
-    const { createReadStream } = await import('node:fs')
-    return await upload(createReadStream(localFile), remoteName)
-  }
-}

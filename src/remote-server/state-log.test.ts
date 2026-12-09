@@ -8,11 +8,9 @@ import {
   detachedLauncherScript,
   formatHostLogLine,
   launcherCommand,
-  lastLogTimestamp,
   parseLogLine,
   resolveRemotePath,
-  stripAnsi,
-  timestampFilterCommand
+  stripAnsi
 } from './state.js'
 
 describe('脱离启动器（detached launcher）', () => {
@@ -190,33 +188,6 @@ describe('ANSI 转义清理', () => {
   })
 })
 
-describe('远端日志时间戳过滤器', () => {
-  const command = timestampFilterCommand('$HOME/.dsh/dsh-workspace/node/bin/node')
-
-  it('优先用隔离运行时的 node，并逐行加时间戳', () => {
-    expect(command).toContain('if [ -x $HOME/.dsh/dsh-workspace/node/bin/node ]')
-    expect(command).toContain('require("fs")')
-    // 无换行的尾块也要落盘（进程被 kill 时最后一行常常没有换行）。
-    expect(command).toContain('"end"')
-  })
-
-  it('node 不可用时退回 GNU awk，再退回 perl', () => {
-    expect(command).toContain('awk -W version')
-    expect(command).toContain('strftime')
-    expect(command).toContain('perl')
-  })
-
-  it('脚本整体被单引号包住，不会把 shell 变量提前展开', () => {
-    // `-e` 后面的脚本必须是单引号字面量，否则 $ 会被外层 shell 吃掉。
-    // 句式是 `<node> -e '<js>';`，所以引号后紧跟分号。
-    expect(command).toMatch(/-e '[^']*';/)
-    // 脚本里只有双引号，没有裸单引号（否则需要转义）。
-    const script = /-e '([^']*)'/.exec(command)?.[1] ?? ''
-    expect(script).toContain('require("fs")')
-    expect(script.includes("'")).toBe(false)
-  })
-})
-
 describe('日志行解析', () => {
   it('解析时间戳与级别', () => {
     const parsed = parseLogLine('[2026-12-09 00:42:10] [WARN] 插件安装超时')
@@ -236,12 +207,6 @@ describe('日志行解析', () => {
     const parsed = parseLogLine('[2026-12-09 00:42:10] hello')
     expect(parsed.at).toBe('2026-12-09T00:42:10')
     expect(parsed.text).toBe('hello')
-  })
-
-  it('取最后一行带时间戳的时间（跳过尾部空行）', () => {
-    const text = ['[2026-12-09 00:00:01] [INFO] a', 'noise', '[2026-12-09 00:05:00] [INFO] b', '', ''].join('\n')
-    expect(lastLogTimestamp(text)).toBe('2026-12-09T00:05:00')
-    expect(lastLogTimestamp('no stamps here')).toBeUndefined()
   })
 })
 

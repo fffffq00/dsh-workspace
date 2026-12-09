@@ -136,14 +136,6 @@ export interface RemoteWorkspaceServerView {
 /** 归因失败（工具不知道属于哪个插件）时使用的占位包名。 */
 export const UNKNOWN_PLUGIN = 'unknown'
 
-/** 一个远端工具的元数据（`/_dshws_tools/list` 的对外投影）。 */
-export interface RemoteToolInfo {
-  name: string
-  /** 注册该工具的插件包名；归因失败时为 `'unknown'`。 */
-  pluginName: string
-  description: string
-}
-
 /** 按插件聚合的远端工具组（「插件」页的卡片数据）。 */
 export interface RemotePluginGroup {
   /** 插件包名；归因失败的工具统一归到 `'unknown'`。 */
@@ -274,11 +266,4 @@ export interface SaveServerModeInput {
   workspaceSource?: { kind: 'tarball' } | { kind: 'git'; url: string } | { kind: 'npm'; spec: string }
   /** 工作区级禁用插件（`[]` = 全部启用）。 */
   disabledPlugins?: string[]
-}
-
-/** 三种模式的展示名（UI 与日志共用）。 */
-export const CONNECTION_MODE_LABELS: Record<WireConnectionMode, { zh: string; en: string }> = {
-  agentless: { zh: '轻量 SSH 模式', en: 'Lightweight SSH' },
-  'full-proxy': { zh: '远端 DSH Server（完整代理）', en: 'Remote DSH Server (full proxy)' },
-  'tool-offload': { zh: '远端 DSH Server（仅工具卸载）', en: 'Remote DSH Server (tool offload)' }
 }

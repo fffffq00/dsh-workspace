@@ -97,14 +97,3 @@ export function checkVerifier(key: Buffer, verifier: Sealed): boolean {
     return false
   }
 }
-
-/** 判断一个值是否为加密信封。 */
-export function isSealed(value: unknown): value is Sealed {
-  if (value === null || typeof value !== 'object') return false
-  const candidate = value as Record<string, unknown>
-  return (
-    typeof candidate.c === 'string' &&
-    typeof candidate.iv === 'string' &&
-    typeof candidate.t === 'string'
-  )
-}

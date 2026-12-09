@@ -71,21 +71,6 @@ export interface RemoteServerConfig {
   dshBin?: string
 }
 
-/** 新建工作区时的默认 serverMode 配置。 */
-export const DEFAULT_SERVER_CONFIG: Readonly<RemoteServerConfig> = Object.freeze({
-  enabled: true,
-  submode: 'full-proxy',
-  autoSyncPlugins: true,
-  autoSyncProfile: true,
-  autoRegisterWorkspace: true
-})
-
-/** agentless（未启用）时的占位配置。 */
-export const AGENTLESS_CONFIG: Readonly<RemoteServerConfig> = Object.freeze({
-  enabled: false,
-  submode: 'full-proxy'
-})
-
 // ---------------------------------------------------------------- 同步开关判定
 
 /**
@@ -129,30 +114,6 @@ export function localAutoSyncPlugins(defaults: readonly string[], available: rea
  */
 export function disabledPluginSet(config: RemoteServerConfig | undefined): ReadonlySet<string> {
   return new Set(config?.disabledPlugins ?? [])
-}
-
-/**
- * 全局默认排除列表的增删（返回新数组，去重并保持稳定顺序）。
- *
- * 纯函数，供网关与单测共用；`add` 为 true 时追加到末尾（不重排已有条目，
- * 避免用户看到列表顺序跳来跳去）。
- */
-export function toggleExcludePlugin(current: readonly string[], name: string, add: boolean): string[] {
-  const trimmed = name.trim()
-  if (trimmed === '') return [...current]
-  const set = new Set(current)
-  if (add) {
-    if (set.has(trimmed) || set.size >= PLUGIN_LIST_MAX) return [...current]
-    return [...current, trimmed]
-  }
-  return current.filter((item) => item !== trimmed)
-}
-
-/** 某插件是否在该工作区启用（未设置 disabledPlugins 时全部启用）。 */
-export function pluginEnabled(config: RemoteServerConfig | undefined, name: string): boolean {
-  const list = config?.disabledPlugins
-  if (list === undefined) return true
-  return !list.includes(name)
 }
 
 function str(value: unknown, max: number): string | undefined {
@@ -272,17 +233,6 @@ export function serializeServerConfig(config: RemoteServerConfig | undefined): R
   return out
 }
 
-/** 该绑定是否启用远端 Server 模式。 */
-export function serverEnabled(config: RemoteServerConfig | undefined): boolean {
-  return config !== undefined && config.enabled
-}
-
-/** 该绑定的连接模式（供 UI 与工具路由判断）。 */
-export function connectionModeOf(config: RemoteServerConfig | undefined): WorkspaceConnectionMode {
-  if (config === undefined || !config.enabled) return 'agentless'
-  return config.submode
-}
-
 // ---------------------------------------------------------------- 主机级去重键
 
 /**
@@ -297,21 +247,6 @@ export function hostKeyOf(host: { username?: string | undefined; hostname: strin
   const name = host.hostname.trim().toLowerCase()
   const port = host.port === undefined ? 22 : host.port
   return `${user}@${name}:${port}`
-}
-
-/** 把用户手写的 `user@host:port` 规范成同一形式（缺字段时补默认值）。 */
-export function normalizeHostKey(input: string): string {
-  const text = input.trim()
-  const at = text.lastIndexOf('@')
-  const user = at >= 0 ? text.slice(0, at) : ''
-  const rest = at >= 0 ? text.slice(at + 1) : text
-  // IPv6 字面量用方括号：`[::1]:22`
-  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(rest)
-  const plain = /^([^:]+)(?::(\d+))?$/.exec(rest)
-  const hostname = bracketed?.[1] ?? plain?.[1] ?? rest
-  const portText = bracketed?.[2] ?? plain?.[2]
-  const port = portText === undefined ? undefined : Number(portText)
-  return hostKeyOf({ ...(user === '' ? {} : { username: user }), hostname, ...(port === undefined ? {} : { port }) })
 }
 
 // ---------------------------------------------------------------- 配置同步过滤

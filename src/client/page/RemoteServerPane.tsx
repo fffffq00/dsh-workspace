@@ -275,17 +275,3 @@ export function RemoteServerPane(props: RemoteServerPaneProps) {
     </div>
   )
 }
-
-/** 供其它组件复用的状态摘要（侧边栏徽标 / 工作区列表）。 */
-export function serverBadgeText(t: Translate, status: RemoteServerStatusView | undefined): string | undefined {
-  if (status === undefined || status.phase === 'idle') return undefined
-  if (status.phase === 'ready' && status.localPort !== undefined) {
-    return t('rs.status.ports', { local: status.localPort, remote: status.remotePort ?? '?' })
-  }
-  return t(`rs.phase.${status.phase}`)
-}
-
-/** 把网关异常变成一句话（与页面其它地方一致）。 */
-export function describeRemoteError(error: unknown): string {
-  return messageOf(error)
-}
