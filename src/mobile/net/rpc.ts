@@ -128,7 +128,7 @@ export function wsApi<M extends MethodName>(method: M, payload: MethodIO[M][0], 
   return rpc<MethodIO[M][1]>(`dshWorkspace/${method}`, { payload }, opts)
 }
 
-export interface UploadReceipt {
+interface UploadReceipt {
   receiptId: string
   [key: string]: unknown
 }

@@ -16,7 +16,7 @@ export interface TestState {
   result?: TestConnectionOutput
 }
 
-export interface HostListProps {
+interface HostListProps {
   t: Translate
   hosts: HostView[]
   groups: GroupView[]

@@ -116,7 +116,7 @@ export function bindingPathView(binding: { remotePath: string; execPath?: string
 }
 
 /** 远程工作区的两视角根目录。 */
-export interface WorkspaceRoots {
+interface WorkspaceRoots {
   /** SFTP 视角（绑定的 remotePath，决定占位目录名）。 */
   sftpPath: string
   /** exec 视角（Agent、git、终端使用）。 */
@@ -172,7 +172,7 @@ export async function ensureExecRoot(
 
 // ------------------------------------------------------------------ 按主机缓存的服务
 
-export interface PathViewDeps {
+interface PathViewDeps {
   /** 当前底层连接（缓存身份：连接换了 = 可能重连到了别的机器，重新推算）。 */
   connection(hostId: string): Promise<object>
   sftpHome(hostId: string): Promise<string>

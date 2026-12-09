@@ -16,7 +16,7 @@ import { Summarizer, TITLE_SYSTEM, cleanSuggestedTitle, streamText, type LlmLike
 import { LocalGit } from '../local/local-git.js'
 import { RemoteGit } from '../git/remote-git.js'
 
-export interface MemoryHostRefs {
+interface MemoryHostRefs {
   workspaceRegistry?: { list(): Array<{ id: string; path: string; title?: string }> }
   llm?: LlmLike & {
     listProviders?(): Array<{ id: string; name?: string }>

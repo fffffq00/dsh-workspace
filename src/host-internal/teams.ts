@@ -24,7 +24,7 @@ function codeOf(error: unknown): string | undefined {
 }
 
 /** 宿主返回的任务视图 → 线上形状（缺字段补默认值，防止实验层字段漂移把浏览器弄崩）。 */
-export function toTaskView(raw: unknown): TeamTaskView {
+function toTaskView(raw: unknown): TeamTaskView {
   const r = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
   const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
   const status = r.status

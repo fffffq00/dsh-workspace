@@ -128,7 +128,7 @@ export function insideRoot(root: string, remotePath: string): boolean {
   return r === '/' || remotePath === r || remotePath.startsWith(`${r}/`)
 }
 
-export interface PreviewDeps {
+interface PreviewDeps {
   grants: PreviewGrants
   trustedHosts: () => readonly string[]
   /** 打开远程文件读取流（只允许普通文件）。 */

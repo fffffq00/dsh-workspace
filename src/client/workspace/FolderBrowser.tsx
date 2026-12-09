@@ -25,7 +25,7 @@ function tailName(p: string): string {
   return (idx === -1 ? trimmed : trimmed.slice(idx + 1)) || p
 }
 
-export interface FolderEntry {
+interface FolderEntry {
   name: string
   path: string
   hidden: boolean
@@ -33,12 +33,12 @@ export interface FolderEntry {
   kind?: 'dir' | 'drive'
 }
 
-export interface FolderCrumb {
+interface FolderCrumb {
   name: string
   path: string
 }
 
-export interface FolderListing {
+interface FolderListing {
   path: string
   /** 上一级目录；已在根时为 undefined。 */
   parent: string | undefined
@@ -56,7 +56,7 @@ export interface FolderBackend {
   mkdir?(parent: string, name: string): Promise<string>
 }
 
-export interface FolderBrowserProps {
+interface FolderBrowserProps {
   t: Translate
   backend: FolderBackend
   /** 首次打开的目录；缺省为起始目录。后端或起点变化时用新 key 重建组件。 */

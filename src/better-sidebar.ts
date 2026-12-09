@@ -20,7 +20,7 @@ export interface PluginRowLike {
   readOnlyReason?: string
 }
 
-export interface PluginToggleResult {
+interface PluginToggleResult {
   application?: string
   error?: { code?: string; diagnostic?: string }
 }
@@ -40,7 +40,7 @@ export interface BetterSidebarStatus {
   readOnlyReason?: string
 }
 
-export type BetterSidebarApplication = 'applied' | 'restart-required' | 'overridden' | 'failed' | 'cancelled'
+type BetterSidebarApplication = 'applied' | 'restart-required' | 'overridden' | 'failed' | 'cancelled'
 
 export interface BetterSidebarToggleOutput {
   application: BetterSidebarApplication
@@ -50,8 +50,8 @@ export interface BetterSidebarToggleOutput {
   status: BetterSidebarStatus
 }
 
-export const BS_PATCH_ID = 'better-sidebar'
-export const BS_MODULE = 'dsh-better-sidebar'
+const BS_PATCH_ID = 'better-sidebar'
+const BS_MODULE = 'dsh-better-sidebar'
 
 export class BetterSidebarError extends Error {}
 

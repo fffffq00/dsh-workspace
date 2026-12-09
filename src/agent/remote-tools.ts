@@ -27,7 +27,7 @@ export interface ToolExec {
   rootCallId?: string
 }
 
-export interface FsTarget {
+interface FsTarget {
   targetKey: string
   displayPath: string
 }
@@ -58,13 +58,13 @@ export interface ReadCaps {
 }
 
 /** 远程文件整读上限：再大的文件请用 bash 的 head / sed 分段查看。 */
-export const REMOTE_READ_MAX_BYTES = 32 * 1024 * 1024
+const REMOTE_READ_MAX_BYTES = 32 * 1024 * 1024
 /** glob / grep 的输出与时间上限。 */
 const SEARCH_MAX_BYTES = 16 * 1024 * 1024
 const SEARCH_TIMEOUT_MS = 60_000
 /** bash 默认 / 最大超时，与内置一致的量级。 */
-export const BASH_DEFAULT_TIMEOUT_MS = 120_000
-export const BASH_MAX_TIMEOUT_MS = 600_000
+const BASH_DEFAULT_TIMEOUT_MS = 120_000
+const BASH_MAX_TIMEOUT_MS = 600_000
 /** bash 每个输出流保留的尾部字节数。 */
 const BASH_MAX_OUTPUT_BYTES = 64 * 1024
 
@@ -130,13 +130,13 @@ const normalizeLineEndings = (text: string): string => text.replace(/\r\n/g, '\n
 
 // ------------------------------------------------------------------ read
 
-export interface ReadArgs {
+interface ReadArgs {
   file_path: string
   offset?: number
   limit?: number
 }
 
-export interface ReadValue {
+interface ReadValue {
   path: string
   offset: number
   lines: Array<{ number: number; text: string }>
@@ -230,13 +230,13 @@ function textOrNull(buffer: Buffer | undefined): string | null {
 
 // ------------------------------------------------------------------ write
 
-export interface WriteArgs {
+interface WriteArgs {
   file_path: string
   content: string
   [key: string]: unknown
 }
 
-export interface WriteValue {
+interface WriteValue {
   path: string
   operation: 'create' | 'update'
   before: string | null
@@ -281,7 +281,7 @@ export async function remoteWrite(env: RemoteToolEnv, args: WriteArgs, exec: Too
 
 // ------------------------------------------------------------------ edit
 
-export interface EditArgs {
+interface EditArgs {
   file_path: string
   old_string: string
   new_string: string
@@ -289,7 +289,7 @@ export interface EditArgs {
   [key: string]: unknown
 }
 
-export interface EditValue {
+interface EditValue {
   path: string
   before: string
   after: string
@@ -400,12 +400,12 @@ export function globToRegExp(pattern: string): RegExp {
   return new RegExp(`^${re}$`)
 }
 
-export interface GlobArgs {
+interface GlobArgs {
   pattern: string
   path?: string
 }
 
-export interface GlobValue {
+interface GlobValue {
   root: string
   paths: string[]
 }
@@ -490,13 +490,13 @@ export async function remoteGlob(env: RemoteToolEnv, args: GlobArgs, exec: ToolE
 
 // ------------------------------------------------------------------ grep
 
-export interface GrepArgs {
+interface GrepArgs {
   pattern: string
   path?: string
   include?: string
 }
 
-export interface GrepValue {
+interface GrepValue {
   matches: Array<{ path: string; lineNumber: number; line: string }>
 }
 
@@ -545,7 +545,7 @@ export async function remoteGrep(env: RemoteToolEnv, args: GrepArgs, exec: ToolE
 
 // ------------------------------------------------------------------ bash
 
-export interface BashArgs {
+interface BashArgs {
   command: string
   description: string
   timeoutMs?: number
@@ -576,7 +576,7 @@ export interface BashValue {
  * 只保留这三个字段 —— 包装内置定义时输出要过宿主的 output schema，多一个字段就可能
  * 被 additionalProperties 拒绝。远端日志路径因此只出现在渲染文本里（模型照样能 read 它）。
  */
-export interface BashBackgroundValue {
+interface BashBackgroundValue {
   kind: 'background'
   jobId: string
   cwd: string

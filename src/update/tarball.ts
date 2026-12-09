@@ -24,7 +24,7 @@ export interface TarballInfo {
   peers: Record<string, string>
 }
 
-export class TarballError extends Error {
+class TarballError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'TarballError'
@@ -51,7 +51,7 @@ function paxPath(body: Buffer): string | undefined {
 }
 
 /** 在 tar 数据里找指定文件，返回其内容；找不到返回 undefined。 */
-export function findTarEntry(tar: Buffer, wanted: (name: string) => boolean): Buffer | undefined {
+function findTarEntry(tar: Buffer, wanted: (name: string) => boolean): Buffer | undefined {
   let offset = 0
   let pendingName: string | undefined
   while (offset + 512 <= tar.length) {

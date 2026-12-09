@@ -14,7 +14,7 @@ import { DEFAULT_RENDERER_DEFINITIONS, resolveFileViewerLocale } from '@file-vie
 import type { FileRenderContext, FileRenderHandler, FileViewerRendererPlugin, RendererDefinition } from '@file-viewer/core'
 
 /** 走纯文本兜底的 core 类别：压缩包里的源码 / 配置 / Markdown 很常见，直接看原文比「请下载」有用得多。 */
-export const TEXT_FALLBACK_RENDERER_IDS: ReadonlySet<string> = new Set(['code', 'markdown'])
+const TEXT_FALLBACK_RENDERER_IDS: ReadonlySet<string> = new Set(['code', 'markdown'])
 
 /** 纯文本兜底最多解码的字节数：整段塞进 <pre> 没有虚拟滚动，太大会卡住页面。 */
 export const TEXT_FALLBACK_MAX_BYTES = 2 * 1024 * 1024

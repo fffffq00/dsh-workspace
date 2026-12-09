@@ -229,7 +229,7 @@ export async function confinedUpload(sftp: ConfinedSftp, input: ConfinedUploadIn
 const TEMP_NAME_BYTES = 180
 
 /** 按 UTF-8 字节截断，不切断多字节字符。 */
-export function truncateUtf8(value: string, maxBytes: number): string {
+function truncateUtf8(value: string, maxBytes: number): string {
   if (Buffer.byteLength(value) <= maxBytes) return value
   let out = ''
   let bytes = 0

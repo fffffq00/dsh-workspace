@@ -12,7 +12,7 @@ import { DEFAULT_SIDEBAR_PREFS, mergeSidebarPrefs, normalizeSidebarPrefs, type S
 import { pluginListOf } from './remote-server/config.js'
 import { defaultExcludeNames } from './remote-server/plugin-catalog.js'
 
-export interface Prefs {
+interface Prefs {
   /** 用户追加的忽略规则（.gitignore 写法），叠加在内置默认规则之后。 */
   ignore: string[]
   /**

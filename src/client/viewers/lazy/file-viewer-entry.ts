@@ -20,7 +20,7 @@ import { archiveRenderer } from '@file-viewer/renderer-archive'
 import { imageRenderer } from '@file-viewer/renderer-image'
 import { fallbackRenderers, renderPlainText } from './fallback-renderers.js'
 
-export interface FileViewerMountInput {
+interface FileViewerMountInput {
   /** 文件内容（与 url 二选一）。 */
   file?: File
   /** 文件地址（同源，可 Range）。 */
@@ -82,7 +82,7 @@ const INSTALLED: readonly AnyRenderer[] = [pdfRenderer, wordWithTextRtf(), sprea
  * 交给 file-viewer 的完整列表：装配的 renderer + 其余矩阵类别的兜底（ppt/pot、CAD、3D、电子书……）。
  * 兜底让压缩包内预览与自定义关联不再出现「尚未装配 xx renderer」的集成方提示。
  */
-export const RENDERERS: readonly AnyRenderer[] = [...INSTALLED, ...fallbackRenderers(INSTALLED)]
+const RENDERERS: readonly AnyRenderer[] = [...INSTALLED, ...fallbackRenderers(INSTALLED)]
 
 export function mount(el: HTMLElement, input: FileViewerMountInput): { destroy(): void } {
   const base = input.assetBase.endsWith('/') ? input.assetBase : `${input.assetBase}/`

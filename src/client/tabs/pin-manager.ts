@@ -37,7 +37,7 @@ import {
   type StorageLike
 } from './pins.js'
 
-export interface PinManagerDeps {
+interface PinManagerDeps {
   right(): SidebarRightLike | undefined
   /** 注册表里该 kind 是否 multiple（查不到返回 undefined）。 */
   isMultiple(kind: string): boolean | undefined

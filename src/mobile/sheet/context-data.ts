@@ -8,14 +8,14 @@
  * 这里只做「认得就用、认不得就当没有」的宽松解析，界面据此隐藏对应块而不报错。
  */
 
-export interface ContextPressure {
+interface ContextPressure {
   used: number
   window: number
   /** 0~1，可能超过 1（已超窗口）。 */
   ratio: number
 }
 
-export interface TokenUsage {
+interface TokenUsage {
   uncachedInputTokens: number
   outputTokens: number
   cacheReadTokens: number

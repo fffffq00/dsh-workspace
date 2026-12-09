@@ -13,19 +13,19 @@ import { Icon } from '../icons.js'
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i
 
 /** 由文件名推断类型标签（大写扩展名），无扩展名时返回 undefined。 */
-export function fileKind(name: string): string | undefined {
+function fileKind(name: string): string | undefined {
   const m = /\.([a-z0-9]{1,8})$/i.exec(name)
   return m?.[1]?.toUpperCase()
 }
 
-export function formatBytes(n: number | undefined): string {
+function formatBytes(n: number | undefined): string {
   if (n === undefined) return ''
   if (n < 1024) return `${n} B`
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
   return `${(n / 1024 / 1024).toFixed(1)} MB`
 }
 
-export interface FileCardProps {
+interface FileCardProps {
   name: string
   path?: string
   description?: string

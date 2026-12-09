@@ -8,8 +8,8 @@
  * 会话层由助手直接写；项目与全局经「待选记忆」审批后生效；用户手动新增的直接生效。
  */
 
-export const MEMORY_LAYERS = ['session', 'project', 'global'] as const
-export type MemoryLayer = (typeof MEMORY_LAYERS)[number]
+const MEMORY_LAYERS = ['session', 'project', 'global'] as const
+type MemoryLayer = (typeof MEMORY_LAYERS)[number]
 
 /** 会话记忆的固定分节（顺序即展示与注入顺序）。 */
 export const MEMORY_SECTIONS = ['goal', 'constraints', 'decisions', 'progress', 'facts', 'rejected', 'questions'] as const

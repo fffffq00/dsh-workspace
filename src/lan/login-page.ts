@@ -31,7 +31,7 @@ const TEXT = {
   }
 }
 
-export type LoginLang = keyof typeof TEXT
+type LoginLang = keyof typeof TEXT
 
 /** 按 Accept-Language 选语言：首选中文就用中文，其余一律英文。 */
 export function pickLang(acceptLanguage: string | undefined): LoginLang {

@@ -13,7 +13,7 @@ import type { ScopeResolver } from './scope.js'
 
 export const MEMORY_TOOL_NAME = 'scoped_memory'
 
-export interface MemoryToolArgs {
+interface MemoryToolArgs {
   action: 'add' | 'update' | 'disable' | 'list' | 'search'
   layer?: 'session' | 'project' | 'global'
   section?: MemorySection
@@ -24,7 +24,7 @@ export interface MemoryToolArgs {
   query?: string
 }
 
-export interface MemoryToolValue {
+interface MemoryToolValue {
   ok: boolean
   message: string
   entries?: Array<{ id: string; layer: string; section?: string; title?: string; content: string; enabled: boolean }>
@@ -34,7 +34,7 @@ interface ToolExecLike {
   agent?: { id?: string; session?: { id?: string } }
 }
 
-export interface MemoryToolDeps {
+interface MemoryToolDeps {
   service: MemoryService
   scope: ScopeResolver
 }

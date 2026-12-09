@@ -50,7 +50,7 @@ export function getSheetState(): SheetState {
   return state
 }
 
-export function subscribeSheet(fn: () => void): () => void {
+function subscribeSheet(fn: () => void): () => void {
   listeners.add(fn)
   return () => listeners.delete(fn)
 }

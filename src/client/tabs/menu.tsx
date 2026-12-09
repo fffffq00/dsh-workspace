@@ -221,7 +221,7 @@ function flatPinned(manager: PinManager, sessionId: string, tabs: readonly TabRe
   return new Set(tabs.filter((t) => keys.has(pinKey(t))).map((t) => t.id))
 }
 
-export interface TabMenuItemsProps {
+interface TabMenuItemsProps {
   tab?: TabRecordLike
   dismiss?: () => void
   sessionId?: string

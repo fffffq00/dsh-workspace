@@ -15,7 +15,7 @@ import type { RemoteServerAction, RemoteServerStatusView, WireRemoteLogInfo, Wir
 import { ServerProgress, showsProgress } from './RemoteServerProgress.js'
 import { messageOf } from './useWorkspace.js'
 
-export interface RemoteServerPaneProps {
+interface RemoteServerPaneProps {
   t: Translate
   api: WorkspaceApi
   notify(text: string): void

@@ -244,7 +244,7 @@ const EXT_COLOR: Array<[RegExp, string]> = [
   [/^(Dockerfile|Makefile|\.gitignore|\.dockerignore|\.editorconfig)$/i, '#8a8f98']
 ]
 
-export function fileColor(name: string): string | undefined {
+function fileColor(name: string): string | undefined {
   for (const [re, color] of EXT_COLOR) if (re.test(name)) return color
   return undefined
 }

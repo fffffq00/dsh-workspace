@@ -30,7 +30,7 @@ import { LOCAL_ANY_ID, isLocalId, localReader, type LocalFs } from '../local/loc
 
 export { SFTP_HTTP_PREFIX }
 
-export interface SftpHttpDeps {
+interface SftpHttpDeps {
   rt: WorkspaceRuntime
   fs: RemoteFs
   /** 本地工作区（host=local:<sessionId>）。 */
@@ -69,7 +69,7 @@ function mapError(res: ServerResponse, error: unknown): void {
  * RFC 6266 / 5987：中文文件名需要 filename*=UTF-8''<百分号编码>；
  * 同时给一个 ASCII 的 filename 兜底老客户端。
  */
-export function contentDisposition(name: string): string {
+function contentDisposition(name: string): string {
   const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_')
   const encoded = encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`

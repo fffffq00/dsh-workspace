@@ -14,7 +14,7 @@ import { z } from 'zod'
 import { IMPORTANCE, MEMORY_SECTIONS, SECTION_LABELS, type MemoryEntry, type MemoryModelRef } from '../wire/memory.js'
 import type { MemoryStore } from './store.js'
 
-export type SummarizeMode = 'turns' | 'compaction' | 'manual'
+type SummarizeMode = 'turns' | 'compaction' | 'manual'
 
 /** 每条消息截断长度与整段对话上限（字符）：控制后台调用成本。 */
 const MESSAGE_MAX = 2000
@@ -80,7 +80,7 @@ export function extractTranscript(events: readonly unknown[], turns: number): st
  * 自动记录的门槛：只收「以后反复要用、记错会出事」的信息。
  * 会话记忆每一步都随系统提示词发送，条目越多上下文越重 —— 宁可少记，靠用户手动 / 助手工具补。
  */
-export const SUMMARIZER_SYSTEM = [
+const SUMMARIZER_SYSTEM = [
   '你是对话记忆整理器，负责维护「会话记忆」，并发现值得长期保存的「项目记忆」「全局记忆」候选。',
   '会话记忆会随每一轮对话发送给助手，条目越多越占上下文，所以门槛要高：只记录重要且之后会反复用到的信息，大多数轮次应该什么都不新增。',
   '会话记忆分节：' + MEMORY_SECTIONS.map((s) => `${s}=${SECTION_LABELS[s]}`).join('，') + '。',
@@ -109,7 +109,7 @@ function listEntries(entries: readonly MemoryEntry[], withId: boolean): string {
   return enabled.map((e) => `- ${withId ? `[${e.id}] ` : ''}${e.section !== undefined ? `(${e.section}) ` : ''}${e.content}`).join('\n')
 }
 
-export interface PromptInput {
+interface PromptInput {
   mode: SummarizeMode
   session: readonly MemoryEntry[]
   project: readonly MemoryEntry[] | null
@@ -157,7 +157,7 @@ const resultSchema = z.object({
     .default([])
 })
 
-export type SummarizerResult = z.infer<typeof resultSchema>
+type SummarizerResult = z.infer<typeof resultSchema>
 
 /** 从模型输出里取 JSON（容忍 ```json 围栏与前后多余文字）。 */
 export function parseResult(text: string): SummarizerResult {
@@ -167,7 +167,7 @@ export function parseResult(text: string): SummarizerResult {
   return resultSchema.parse(JSON.parse(text.slice(start, end + 1)))
 }
 
-export interface ApplyOutcome {
+interface ApplyOutcome {
   added: number
   updated: number
   disabled: number
@@ -178,7 +178,7 @@ export interface ApplyOutcome {
 export const SESSION_SOFT_LIMIT = 15
 /** 每次自动总结最多新增的会话条目 / 待选候选数：模型偶尔不听话，这里兜底。 */
 export const MAX_SESSION_ADDS = 2
-export const MAX_CANDIDATES = 1
+const MAX_CANDIDATES = 1
 
 /** 把结果写进存储。id 不属于本会话的更新 / 禁用直接忽略（模型幻觉的 id 不能改到别的数据）。 */
 export function applyResult(store: MemoryStore, sessionId: string, projectId: string | null, turn: number | undefined, result: SummarizerResult): ApplyOutcome {
@@ -235,7 +235,7 @@ export interface SummarizerHost {
   onApplied?(sessionId: string, mode: SummarizeMode): void
 }
 
-export interface RunRequest {
+interface RunRequest {
   sessionId: string
   mode: SummarizeMode
   turn?: number

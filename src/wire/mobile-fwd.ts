@@ -11,7 +11,7 @@ import { MOBILE_PREFIX } from './mobile.js'
 /** /dsh-workspace/m/fwd/<端口>/<路径>：宿主按最长前缀匹配，不会被 MOBILE_PREFIX 的静态资源路由抢走。 */
 export const MOBILE_FWD_PREFIX = `${MOBILE_PREFIX}/fwd`
 
-export type FwdParse =
+type FwdParse =
   | { kind: 'ok'; port: number; target: string }
   /** /fwd/<端口>（无结尾斜杠）：重定向到带斜杠的地址，页面里的相对路径才能落在转发前缀下。 */
   | { kind: 'redirect'; location: string }

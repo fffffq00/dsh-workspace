@@ -21,7 +21,7 @@ import type { LocalPluginRow, LocalPluginsView, RemoteHostPluginRow, RemotePlugi
 import type { RemoteWorkspaceView } from '../../wire/dto.js'
 import { canRemove, canToggle, groupHosts, hostCounts } from '../workspace/plugin-view.js'
 
-export interface PluginsPaneProps {
+interface PluginsPaneProps {
   t: Translate
   call: WorkspaceApi['call']
   notify(text: string): void

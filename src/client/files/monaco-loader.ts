@@ -153,7 +153,7 @@ export function languageFor(monaco: Monaco, fileName: string, firstLine: string)
 }
 
 /** 语言注册信息的最小结构（Monaco ILanguageExtensionPoint 的子集）。 */
-export interface LanguageInfo {
+interface LanguageInfo {
   id: string
   extensions?: string[]
   filenames?: string[]
@@ -162,7 +162,7 @@ export interface LanguageInfo {
 }
 
 /** 纯函数版本：便于用真实浏览器里取到的语言表做测试。 */
-export function pickLanguage(languages: readonly LanguageInfo[], fileName: string, firstLine: string): string {
+function pickLanguage(languages: readonly LanguageInfo[], fileName: string, firstLine: string): string {
   const name = fileName.toLowerCase()
   for (const lang of languages) {
     if (lang.filenames?.some((f) => f.toLowerCase() === name)) return lang.id

@@ -23,7 +23,7 @@ import { useDialogs } from './dialogs.js'
 import { SettingRow } from './SettingsPane.js'
 import type { useWorkspace } from './useWorkspace.js'
 
-export interface SidebarPaneProps {
+interface SidebarPaneProps {
   t: Translate
   call: ReturnType<typeof useWorkspace>['call']
   notify(message: string): void

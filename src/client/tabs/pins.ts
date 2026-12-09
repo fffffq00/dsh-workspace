@@ -23,9 +23,9 @@ export interface PinEntry {
 
 export const PINS_KEY_PREFIX = 'dshws.sidebar-pins.v1.'
 /** 单会话固定上限：只防偏好被意外撑爆。 */
-export const PINS_MAX = 50
+const PINS_MAX = 50
 /** params 序列化后的长度上限：超出就不带（固定仍成立，只是补开时没有参数）。 */
-export const PIN_PARAMS_MAX = 4096
+const PIN_PARAMS_MAX = 4096
 
 export interface StorageLike {
   getItem(key: string): string | null
@@ -99,9 +99,9 @@ export function savePins(storage: StorageLike | undefined, sessionId: string, pi
 // ------------------------------------------------------------------ 可固定判断
 
 /** 已知「可开多个」的标签类型：宿主终端 / 浏览器，本插件 SSH 终端。 */
-export const MULTIPLE_KINDS: readonly string[] = ['terminal', 'browser', SSH_ID]
+const MULTIPLE_KINDS: readonly string[] = ['terminal', 'browser', SSH_ID]
 
-export type Pinnability = { ok: true } | { ok: false; reason: 'multiple' | 'unsupported' }
+type Pinnability = { ok: true } | { ok: false; reason: 'multiple' | 'unsupported' }
 
 /**
  * 能否固定：固定靠「按地址重开」补回，所以只有能重开的标签才行。
@@ -177,7 +177,7 @@ export function closeTargetsFlat(tabs: readonly TabRecordLike[], tabId: string, 
 
 // ------------------------------------------------------------------ 补开 / 重排
 
-export interface ReopenOp {
+interface ReopenOp {
   pin: PinEntry
   paneId: string
   /** 目标窗格只有宿主播种的引导页时顶替它（不留一个多余的引导页）。 */
@@ -214,7 +214,7 @@ export function planReopen(layout: LayoutLike, pins: readonly PinEntry[], isMult
   return ops
 }
 
-export interface ReorderOp {
+interface ReorderOp {
   tabId: string
   paneId: string
   /** 宿主 placeTab 的插入位（同窗格：目标位在原位之前时即最终位置）。 */

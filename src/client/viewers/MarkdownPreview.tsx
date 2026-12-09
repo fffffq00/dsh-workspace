@@ -22,7 +22,7 @@ import { loadViewerEntry } from './lazy-load.js'
 import { insertIntoComposer, quoteForChat } from './composer.js'
 import type { FileIO } from './io.js'
 
-export interface MarkdownPreviewProps {
+interface MarkdownPreviewProps {
   t: Translate
   io: FileIO
   /** 当前内容（含代码视图里未保存的草稿）。 */

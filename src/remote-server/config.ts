@@ -11,10 +11,10 @@
  */
 
 /** 远端 Server 的子模式。 */
-export type RemoteServerSubmode = 'full-proxy' | 'tool-offload'
+type RemoteServerSubmode = 'full-proxy' | 'tool-offload'
 
 /** 连接模式（含默认的轻量 SSH 模式）。 */
-export type WorkspaceConnectionMode = 'agentless' | RemoteServerSubmode
+type WorkspaceConnectionMode = 'agentless' | RemoteServerSubmode
 
 /**
  * 远端安装 dsh-workspace 的来源。

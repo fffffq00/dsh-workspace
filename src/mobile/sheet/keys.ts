@@ -7,7 +7,7 @@
  * 手机软键盘没有 Tab / Esc / Ctrl / 方向键。Ctrl 做成「粘滞修饰」：点一下后，下一个按键（快捷键条或软键盘）按 Ctrl 组合发送。
  */
 
-export type QuickKey = 'tab' | 'esc' | 'up' | 'down' | 'left' | 'right' | 'pipe' | 'slash' | 'tilde'
+type QuickKey = 'tab' | 'esc' | 'up' | 'down' | 'left' | 'right' | 'pipe' | 'slash' | 'tilde'
 
 export const QUICK_KEYS: ReadonlyArray<{ key: QuickKey; label: string }> = [
   { key: 'tab', label: 'Tab' },

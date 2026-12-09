@@ -9,7 +9,7 @@
  */
 import { useSyncExternalStore } from 'react'
 
-export type MobileRoute = { page: 'home' } | { page: 'session'; sessionId: string }
+type MobileRoute = { page: 'home' } | { page: 'session'; sessionId: string }
 export type Direction = 'forward' | 'back' | 'none'
 
 export function parseHash(hash: string): MobileRoute {

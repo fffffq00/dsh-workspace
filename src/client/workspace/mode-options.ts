@@ -9,7 +9,7 @@
 import type { WireConnectionMode } from '../../wire/remote-server.js'
 
 /** 弹窗里哪些 Server 模式专属选项该显示。 */
-export interface ServerOptionVisibility {
+interface ServerOptionVisibility {
   /** 插件同步：两种 Server 子模式都需要（远端要跑 code-index / code-graph 才有可转发的工具）。 */
   syncPlugins: boolean
   /** 登录 / 模型配置同步：只有 full-proxy 需要。 */

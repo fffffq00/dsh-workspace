@@ -124,7 +124,7 @@ export interface EditorAssetOutput {
   version: string
 }
 
-export interface OpenTerminalInput {
+interface OpenTerminalInput {
   hostId: string
   cols: number
   rows: number
@@ -279,7 +279,7 @@ export interface MethodIO {
   remoteServer: [RemoteServerInput, RemoteServerOutput]
 }
 
-export interface LocalListOutput {
+interface LocalListOutput {
   path: string
   home: string
   entries: Array<{ name: string; path: string; hidden: boolean }>
@@ -310,7 +310,7 @@ export type GitOp =
   | { op: 'createBranch'; name: string; from: string }
 
 /** worktree：分支检出在另一个 git 工作目录时，在那个目录里执行（网关校验属于同一仓库）。 */
-export type GitInput = { hostId: string; root: string; worktree?: string } & GitOp
+type GitInput = { hostId: string; root: string; worktree?: string } & GitOp
 
 export interface RemoteWorkspaceView {
   /** 本地占位目录。 */
@@ -326,7 +326,7 @@ export interface RemoteWorkspaceView {
 }
 
 /** 远端 Server 模式的输入（按 op 分派，见 wire/manifest.ts 的 remoteServerSchema）。 */
-export type RemoteServerInput =
+type RemoteServerInput =
   | { op: 'status' }
   | { op: 'action'; action: RemoteServerAction; hostKey: string }
   | { op: 'configure'; localPath: string; serverMode: SaveServerModeInput | null }
@@ -357,7 +357,7 @@ export type RemoteServerInput =
   | { op: 'remote-plugin-remove'; hostKey: string; name: string }
 
 /** 远端 Server 模式的输出。 */
-export interface RemoteServerOutput {
+interface RemoteServerOutput {
   statuses: RemoteServerStatusView[]
   /** action 的结果（status 查询时为 undefined）。 */
   result?: RemoteServerActionResult
@@ -367,7 +367,7 @@ export interface RemoteServerOutput {
   plugins?: RemotePluginsView
 }
 
-export interface SftpWriteInput {
+interface SftpWriteInput {
   hostId: string
   path: string
   content: string
@@ -378,7 +378,7 @@ export interface SftpWriteInput {
   expectedMtime?: number
 }
 
-export interface PrefsOutput {
+interface PrefsOutput {
   /** 用户自定义的忽略规则。 */
   ignore: string[]
   /** 内置默认规则（只读，供界面展示）。 */

@@ -33,9 +33,9 @@ import { SSH_ID } from './kinds.js'
 export const GUIDE_ENTRY_SLOT = 'sidebar.right.tab.guide.entry'
 /** 宿主终端的注册 id = 卡片插槽的 key。 */
 export const HOST_TERMINAL_PROVIDER = '@deepseek-ai/dsh-client-ui-sidebar-terminal'
-export const HOST_TERMINAL_KIND = 'terminal'
+const HOST_TERMINAL_KIND = 'terminal'
 /** 宿主终端的文案命名空间（宿主条目没带 locale 时的兜底）。 */
-export const HOST_TERMINAL_LOCALE = 'sidebarTerminal'
+const HOST_TERMINAL_LOCALE = 'sidebarTerminal'
 /** 比宿主（0）小即可胜出；留出余量给其他插件。 */
 export const TAKEOVER_PRIORITY = -100
 /** 远程会话里下拉菜单唯一一项的 id（不是 Shell 路径，不会写进宿主的 Shell 偏好）。 */
@@ -57,7 +57,7 @@ interface SlotsLedger {
 }
 
 /** 终端入口走向：宿主终端，或连到某远程工作区的插件 SSH 终端。 */
-export type TerminalRoute = { kind: 'host' } | { kind: 'ssh'; workspace: RemoteWorkspaceView }
+type TerminalRoute = { kind: 'host' } | { kind: 'ssh'; workspace: RemoteWorkspaceView }
 
 /** 接管是否生效：需要「远程工作区使用插件 SSH 终端」开着，且 SSH 标签已注册（关掉 SSH 标签时没有可打开的目标）。 */
 export function takeoverWanted(prefs: Pick<SidebarPrefs, 'remoteSshTerminal' | 'tabs'>): boolean {
@@ -118,7 +118,7 @@ export function terminalRoute(enabled: boolean, workspace: RemoteWorkspaceView |
 }
 
 /** 插件 SSH 标签的导航参数。 */
-export interface SshNavParams {
+interface SshNavParams {
   hostId?: string
   /** 远程初始目录（绝对路径）。 */
   cwd?: string
@@ -165,7 +165,7 @@ export function findHostGuide(entries: readonly SlotEntryLike[], self: unknown):
 }
 
 /** 远程会话卡片的文案（参数名用 t，便于文案完整性测试静态检查键名）。 */
-export function sshGuideCopy(t: Translate, workspace: RemoteWorkspaceView, hostLabel: string | undefined): { title: string; description: string; shell: string } {
+function sshGuideCopy(t: Translate, workspace: RemoteWorkspaceView, hostLabel: string | undefined): { title: string; description: string; shell: string } {
   const host = hostLabel ?? workspace.title
   return {
     title: t('termTakeover.title', { host }),
@@ -295,7 +295,7 @@ export function TerminalGuideOverride(props: GuideProps) {
 
 // ---------------------------------------------------------------- 注册
 
-export interface TerminalTakeoverDeps {
+interface TerminalTakeoverDeps {
   t: Translate
   api: WorkspaceApi
   index: RemoteIndex

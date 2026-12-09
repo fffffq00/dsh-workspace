@@ -8,9 +8,9 @@
  */
 import type { ComponentType } from 'react'
 
-export type Disposer = () => void
+type Disposer = () => void
 
-export interface SlotRegistration {
+interface SlotRegistration {
   name: string
   id?: string
   key?: string

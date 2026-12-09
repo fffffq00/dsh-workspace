@@ -14,7 +14,7 @@ import { RpcError } from './rpc.js'
 
 export type MuxStatus = 'connecting' | 'open' | 'closed'
 
-export interface StreamHandlers<T = unknown> {
+interface StreamHandlers<T = unknown> {
   /** 每个下行 item；重连后会先收到新的 snapshot（取决于 endpoint）。 */
   onItem(value: T): void
   /** 服务端报错（流随之结束）。断线不算错误：会自动重连并重新 open。 */
@@ -29,16 +29,16 @@ export interface StreamHandle {
   close(): void
 }
 
-export type UpFrame =
+type UpFrame =
   | { type: 'open'; streamId: string; endpoint: string; payload: { args: object } }
   | { type: 'cancel'; streamId: string }
 
-export type DownFrame =
+type DownFrame =
   | { type: 'item'; streamId: string; value: unknown }
   | { type: 'error'; streamId: string; error: unknown }
   | { type: 'end'; streamId: string }
 
-export interface BackoffOptions {
+interface BackoffOptions {
   baseMs?: number
   maxMs?: number
   /** 0~1，延迟在 [d*(1-jitter), d] 间随机，避免多个标签页同时撞上来。 */
@@ -77,7 +77,7 @@ export function parseDownFrame(text: string): DownFrame | undefined {
 }
 
 /** 把下行 error 帧的 error 字段转成 RpcError（与 rpc() 的错误同形，界面统一处理）。 */
-export function toRpcError(error: unknown): RpcError {
+function toRpcError(error: unknown): RpcError {
   const e = (error ?? {}) as { code?: unknown; message?: unknown; details?: unknown }
   const details = e.details !== null && typeof e.details === 'object' ? (e.details as Record<string, unknown>) : {}
   return new RpcError(typeof e.code === 'string' ? e.code : 'stream/error', typeof e.message === 'string' ? e.message : '流已中断', details)
@@ -94,7 +94,7 @@ export interface SocketLike {
   onmessage: ((ev: { data: unknown }) => void) | null
 }
 
-export interface MuxDeps {
+interface MuxDeps {
   createSocket(url: string): SocketLike
   url(): string
   setTimer(fn: () => void, ms: number): unknown
@@ -276,7 +276,7 @@ export function createMux(deps: MuxDeps) {
   }
 }
 
-export type Mux = ReturnType<typeof createMux>
+type Mux = ReturnType<typeof createMux>
 
 let defaultMux: Mux | undefined
 

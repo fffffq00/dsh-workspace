@@ -24,7 +24,7 @@ import {
 } from '../data/questions.js'
 import { Icon } from '../icons.js'
 
-export interface QuestionCardProps {
+interface QuestionCardProps {
   /** 请求的稳定标识（eventId / callId），用作答题进度缓存 key。 */
   stateKey: string
   questions: Question[]

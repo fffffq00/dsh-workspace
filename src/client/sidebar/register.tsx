@@ -501,7 +501,7 @@ interface CurrentSession {
 }
 
 /** 会话顶部标签的注册器（抽出来便于单测）。 */
-export interface ConversationTabsDeps {
+interface ConversationTabsDeps {
   t: Translate
   api: WorkspaceApi
   index: RemoteIndex

@@ -45,7 +45,7 @@ export function useVisible(ref: RefObject<HTMLElement | null>): boolean {
   return visible && docVisible
 }
 
-export interface PollState<T> {
+interface PollState<T> {
   data: T | null
   error: string | null
 }

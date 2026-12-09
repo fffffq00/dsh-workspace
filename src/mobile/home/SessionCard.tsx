@@ -17,7 +17,7 @@ import { relativeTime } from './time.js'
 const ACTIONS_W = 144
 const SLOP = 8
 
-export interface SessionCardProps {
+interface SessionCardProps {
   meta: SessionMeta
   approvals: number
   approvalHint?: string

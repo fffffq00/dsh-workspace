@@ -7,8 +7,8 @@
  * 本文件会被打进浏览器 bundle，不得 import zod 或任何 node: 模块。
  */
 
-export type LanProtocol = 'http' | 'https'
-export type LanPasswordMode = 'fixed' | 'random'
+type LanProtocol = 'http' | 'https'
+type LanPasswordMode = 'fixed' | 'random'
 
 /** 用户可编辑的配置（持久化在 ~/.dsh/workspaces/lan.json）。 */
 export interface LanConfig {

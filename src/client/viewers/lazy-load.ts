@@ -13,7 +13,7 @@ import type * as FileViewerEntry from './lazy/file-viewer-entry.js'
 import type * as MarkdownExtrasEntry from './lazy/markdown-extras-entry.js'
 
 /** 与宿主 assets-route.ts 的 ASSETS_PREFIX 一致（浏览器 bundle 不能 import 宿主文件）。 */
-export const VIEWER_ASSETS_BASE = '/dsh-workspace/assets/viewers/'
+const VIEWER_ASSETS_BASE = '/dsh-workspace/assets/viewers/'
 
 interface Entries {
   'file-viewer': typeof FileViewerEntry

@@ -17,7 +17,7 @@ import { clearAwaiting, markAwaiting, readAwaiting } from './update-flag.js'
 import { useDialogs } from './dialogs.js'
 import type { useWorkspace } from './useWorkspace.js'
 
-export interface UpdateSectionProps {
+interface UpdateSectionProps {
   t: Translate
   call: ReturnType<typeof useWorkspace>['call']
   onError(error: unknown): void

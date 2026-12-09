@@ -39,7 +39,7 @@ export function prunePending(pending: ReadonlySet<string>, list: SessionListSnap
   return next ?? pending
 }
 
-export interface ForkPendingStore {
+interface ForkPendingStore {
   getSnapshot(): ReadonlySet<string>
   subscribe(listener: () => void): () => void
   /** 记住 id「暂无已完成轮次」；返回是否记住（会话已不在运行就不记，用户直接重试即可）。 */

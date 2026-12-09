@@ -8,7 +8,7 @@
  * 0.10.2-dev.20260930 < 0.10.2（开发包会被提示升级到正式版），但 > 0.10.1（不会提示降级）。
  */
 
-export interface ParsedVersion {
+interface ParsedVersion {
   major: number
   minor: number
   patch: number

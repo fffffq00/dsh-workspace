@@ -14,7 +14,7 @@ import { renameWithRetry } from '../fs-atomic.js'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 
-export type ProtectScheme = 'dpapi' | 'file'
+type ProtectScheme = 'dpapi' | 'file'
 
 export interface KeyProtector {
   readonly scheme: ProtectScheme

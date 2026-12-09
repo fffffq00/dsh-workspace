@@ -14,7 +14,7 @@ import type { WorkspaceApi } from '../api.js'
 let probe: Promise<boolean> | undefined
 
 /** 宿主端是否支持本地工作区。只缓存「支持」：失败可能是宿主暂时未就绪，下次再探。 */
-export function hostSupportsLocal(api: WorkspaceApi): Promise<boolean> {
+function hostSupportsLocal(api: WorkspaceApi): Promise<boolean> {
   if (probe !== undefined) return probe
   const attempt = api.call('updateStatus', {}).then(
     () => true,

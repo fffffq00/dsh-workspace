@@ -23,7 +23,7 @@ import { isPanelMounted, subscribePanelPresence } from './panel-presence.js'
 /** 轮询间隔：进度条要动起来，但没必要太密（宿主端每步都会更新 detail）。 */
 const POLL_MS = 1500
 
-export interface GlobalServerStatusProps {
+interface GlobalServerStatusProps {
   t: Translate
   api: WorkspaceApi
   /**

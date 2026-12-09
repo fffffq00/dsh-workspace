@@ -44,7 +44,7 @@ export interface RemoteServerState {
  * token 也可能带在别的 query 位置；端口必须来自 URL 的 authority。
  * 同时兼容 `listening on ... port 41234` 这类早期措辞（没有 token 时 token 为 undefined）。
  */
-export interface LaunchInfo {
+interface LaunchInfo {
   port: number
   token?: string
   url?: string
@@ -93,7 +93,7 @@ export function parseNodeVersion(text: string): [number, number, number] | undef
 }
 
 /** dsh 要求的最低 Node 版本。 */
-export const MIN_NODE: readonly [number, number, number] = [24, 9, 0]
+const MIN_NODE: readonly [number, number, number] = [24, 9, 0]
 
 /** 版本是否满足最低要求。 */
 export function satisfiesMinNode(version: readonly [number, number, number]): boolean {
@@ -151,7 +151,7 @@ export function serializeState(state: RemoteServerState): string {
  * - `ps -o stat=` 不含 Z（僵尸进程 kill -0 也会成功，但它已经死了）
  * - 命令行里含 dsh（pid 可能被系统复用）
  */
-export interface ProcessProbe {
+interface ProcessProbe {
   exists: boolean
   zombie: boolean
   command: string
@@ -189,10 +189,10 @@ export function isLiveDshProcess(probe: ProcessProbe): boolean {
 // ---------------------------------------------------------------- 运行日志格式
 
 /** 日志级别（写在时间戳后面的方括号里）。 */
-export type RemoteLogLevel = 'INFO' | 'WARN' | 'ERROR' | 'SYNC' | 'EXIT'
+type RemoteLogLevel = 'INFO' | 'WARN' | 'ERROR' | 'SYNC' | 'EXIT'
 
 /** 脱离启动器的输入。 */
-export interface DetachedLaunchSpec {
+interface DetachedLaunchSpec {
   /** `dsh` 可执行文件。可以是 `$HOME/...`、`~`、带引号的 shell 表达式：脚本内部按 `resolveRemotePath` 归一成绝对路径（shell:false 的 spawn 不认这些写法）。 */
   dshBin: string
   /** 启动器所用的 node；设置了它就把其所在目录插到子进程 PATH 最前（保证 dsh 的 `#!/usr/bin/env node` 能解析）。 */
@@ -242,7 +242,7 @@ export function resolveRemotePath(raw: string, homeDir: string): string {
  *
  * 只用双引号（启动器脚本会被单引号包一层，见 `shQuoteJs`）。
  */
-export function nodeResolvePath(spec: string, dir: boolean): string {
+function nodeResolvePath(spec: string, dir: boolean): string {
   const core = [
     '(p=>{',
     'const h=(process.env.HOME||require("os").homedir());',
@@ -261,7 +261,7 @@ export function nodeResolvePath(spec: string, dir: boolean): string {
 }
 
 /** 剥离 ANSI 转义序列（颜色 / 光标控制），日志面板里不再出现 `[36m[codebase-memory][0m`。 */
-export const ANSI_PATTERN = '\\u001b\\[[0-9;?]*[ -/]*[@-~]'
+const ANSI_PATTERN = '\\u001b\\[[0-9;?]*[ -/]*[@-~]'
 export function stripAnsi(text: string): string {
   // eslint-disable-next-line no-control-regex
   return text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\u001b\][^\u0007]*\u0007/g, '')
@@ -357,14 +357,14 @@ export function launcherCommand(script: string): string {
  * 脚本里没有单引号（上面的 JS 只用双引号），所以直接包即可；
  * 仍然按标准做法处理一次，避免将来加内容时踩坑。
  */
-export function shQuoteJs(script: string): string {
+function shQuoteJs(script: string): string {
   return `'${script.replace(/'/g, `'\\''`)}'`
 }
 
 /** 日志里的时间戳前缀：`[2026-12-09 00:42:10] [SYNC] …`。 */
 const LOG_STAMP = /^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s*(?:\[([A-Z]+)\])?\s?/
 
-export interface ParsedLogLine {
+interface ParsedLogLine {
   /** 有前缀时是 ISO 字符串，没有时是 undefined。 */
   at?: string
   level?: string

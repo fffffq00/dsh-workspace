@@ -29,7 +29,7 @@ import { HtmlPreview } from '../viewers/HtmlPreview.js'
 import { DownloadPane, FileViewerPane, ImagePane, MediaPane } from '../viewers/BinaryPanes.js'
 
 /** 宿主标签自身的动作（dsh-client-ui-sidebar-right 的 tabActions；旧宿主没有）。 */
-export interface SidebarTabActions {
+interface SidebarTabActions {
   /** replaceTab: true = 在本标签所在窗格原位替换本标签（宿主 place() 把它换成本标签 id）。 */
   openTab?(kind: string, options?: { replaceTab?: boolean; params?: unknown; revealIfOpened?: boolean }): void
   close?(): void
@@ -285,7 +285,7 @@ function FolderRedirect(props: FolderRedirectProps) {
   )
 }
 
-export interface RemoteFileViewerProps {
+interface RemoteFileViewerProps {
   t: Translate
   api: WorkspaceApi
   /** 远程主机 id；本机为 local:<会话>（工作区内，可保存）或 local:*（只读）。 */

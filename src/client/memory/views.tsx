@@ -42,7 +42,7 @@ export function formatTime(ms: number): string {
 }
 
 /** 卡片摘要：压平换行，过长截断（CSS 再按 3 行裁剪）。 */
-export function summaryOf(text: string, max = 180): string {
+function summaryOf(text: string, max = 180): string {
   const flat = text.replace(/\s+/g, ' ').trim()
   return flat.length > max ? `${flat.slice(0, max)}…` : flat
 }
@@ -70,7 +70,7 @@ export const IconPin = () => (
     <path d="M5 11 2.5 13.5" />
   </Svg>
 )
-export const IconPower = () => (
+const IconPower = () => (
   <Svg>
     <path d="M8 2.5v5" />
     <path d="M4.5 4.5a5 5 0 1 0 7 0" />
@@ -545,7 +545,7 @@ function EntryDetailDialog(props: { env: MemoryViewEnv; scope: MemoryScope; entr
  * 标题输入框 + 「AI 生成」：用 DSH 默认模型根据当前内容给出标题，填进输入框由用户确认后随表单保存。
  * 生成期间按钮转圈；失败在输入框下方提示，不清掉已填内容。
  */
-export function TitleField(props: { env: MemoryViewEnv; value: string; content: string; onChange(value: string): void }) {
+function TitleField(props: { env: MemoryViewEnv; value: string; content: string; onChange(value: string): void }) {
   const { env } = props
   const { t } = env
   const [busy, setBusy] = useState(false)
@@ -681,7 +681,7 @@ export function AddDialog(props: { env: MemoryViewEnv; scope: MemoryScope; secti
 
 // ---------------------------------------------------------------- 条目列表
 
-export interface EntryListProps {
+interface EntryListProps {
   env: MemoryViewEnv
   scope: MemoryScope
   entries: MemoryEntry[]

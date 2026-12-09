@@ -9,7 +9,7 @@ import type { Translate } from '../context.js'
 import { ensureMonacoCss, languageFor, loadMonaco, type AssetFetcher } from '../files/monaco-loader.js'
 import { isLight, resolveColor } from '../terminal/theme.js'
 
-export interface DiffViewProps {
+interface DiffViewProps {
   t: Translate
   path: string
   original: string

@@ -10,9 +10,9 @@ import type { SubagentLiveView, TeamTaskView } from '../../wire/tasks.js'
 import type { CatalogEntry, JobView, JobsSnapshot, SessionListSnapshot, SubagentMode, TeamProjection } from './host.js'
 
 /** 子代理树的深度上限（防御异常数据形成的超深链）。 */
-export const TREE_MAX_DEPTH = 32
+const TREE_MAX_DEPTH = 32
 /** 子代理树的节点上限。 */
-export const TREE_MAX_NODES = 500
+const TREE_MAX_NODES = 500
 
 export interface TaskNode {
   id: string
@@ -150,7 +150,7 @@ export function teamOf(list: SessionListSnapshot, rootId: string): TeamProjectio
   return team !== undefined && Array.isArray(team.members) && Array.isArray(team.tasks) ? team : undefined
 }
 
-export type MemberStatus = 'running' | 'idle' | 'provisioning' | 'failed'
+type MemberStatus = 'running' | 'idle' | 'provisioning' | 'failed'
 
 /** 成员状态：持久阶段（失败 / 准备中）优先，其次实时运行标记。 */
 export function memberStatus(

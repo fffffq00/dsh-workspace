@@ -92,7 +92,7 @@ export interface ResolvedTarget {
 }
 
 /** 连接状态，用于 UI 上的状态指示点。 */
-export type ConnectionPhase =
+type ConnectionPhase =
   | 'idle'
   | 'connecting'
   | 'ready'
@@ -183,7 +183,7 @@ export interface HostView {
   updatedAt: string
 }
 
-export interface GroupDefaultsView {
+interface GroupDefaultsView {
   username?: string
   port?: number
   auth: HostAuthView | null

@@ -45,7 +45,7 @@ export interface RemoteToolSchema {
 }
 
 /** 拉取 / 调用的传输层（测试可替换）。 */
-export interface OffloadTransport {
+interface OffloadTransport {
   list(): Promise<RemoteToolSchema[]>
   /**
    * 转发一次工具调用。
@@ -55,7 +55,7 @@ export interface OffloadTransport {
   call(name: string, args: unknown, cwd?: string): Promise<unknown>
 }
 
-export interface OffloadClientOptions {
+interface OffloadClientOptions {
   /** 远端 dsh web 的本地隧道端口。 */
   localPort: number
   /** offload 端点令牌。 */
@@ -200,7 +200,7 @@ export interface ToolRegistryLike {
   get?(name: string, scope?: unknown): unknown
 }
 
-export interface OffloadRegistrationOptions {
+interface OffloadRegistrationOptions {
   transport: OffloadTransport
   registry: ToolRegistryLike
   /** 只接管这些工具（默认全部；底座工具 read/write/bash 等永远不接管）。 */
@@ -236,7 +236,7 @@ export interface OffloadRegistrationOptions {
 }
 
 /** `registerOffloadTools` 的返回值：既有同步可用的卸载器，也有就绪信号。 */
-export interface OffloadRegistration {
+interface OffloadRegistration {
   /** 同步已知的工具名（`schemas` 命中时立即有值，否则为空数组）。 */
   names: string[]
   /** 解析出最终接管的工具名；失败时为已接管的部分。 */

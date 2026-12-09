@@ -10,7 +10,7 @@
  */
 
 /** 本模块用到的 uiWorkspace 子集。 */
-export interface NativePickHost {
+interface NativePickHost {
   pickDirectory?(): Promise<string | null>
 }
 

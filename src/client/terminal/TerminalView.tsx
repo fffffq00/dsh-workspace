@@ -15,9 +15,9 @@ import { onHostThemeChange, themeFromHost } from './theme.js'
 export type LinkState = 'connecting' | 'open' | 'reconnecting' | 'gone'
 
 /** 当前是否 macOS（决定快捷键用 ⌘ 还是 Ctrl、Option 是否当 Meta）。 */
-export const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)
 
-export interface TerminalViewProps {
+interface TerminalViewProps {
   t: Translate
   terminalId: string
   /** 是否为当前可见的标签页：切回时需要重新适配尺寸并聚焦。 */

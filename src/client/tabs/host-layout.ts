@@ -21,7 +21,7 @@ export interface TabRecordLike {
   title?: string
 }
 
-export interface PaneNodeLike {
+interface PaneNodeLike {
   kind: 'pane'
   id: string
   host: 'dock' | 'float'
@@ -30,7 +30,7 @@ export interface PaneNodeLike {
   activeTabId?: string
 }
 
-export interface SplitNodeLike {
+interface SplitNodeLike {
   kind: 'split'
   id: string
   children: string[]

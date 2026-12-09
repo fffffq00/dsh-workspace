@@ -18,7 +18,7 @@ import { openStream, type StreamHandle } from '../net/mux.js'
 import { touchesQuestionProjection } from './questions.js'
 import { eventsOf, expandStream, mergeEvents, type LiveAttempt, type TimedChunk, type WireEvent } from './transcript.js'
 
-export interface FollowState {
+interface FollowState {
   /** 首个快照已到。 */
   ready: boolean
   events: WireEvent[]
@@ -30,7 +30,7 @@ export interface FollowState {
   error?: string
 }
 
-export type FollowEffect = { gap?: { from: number; to: number }; resync?: boolean; projectionsStale?: boolean }
+type FollowEffect = { gap?: { from: number; to: number }; resync?: boolean; projectionsStale?: boolean }
 
 function rec(v: unknown): Record<string, unknown> | undefined {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
@@ -203,8 +203,8 @@ export class FollowModel {
 // ---------------------------------------------------------------- 网络接线
 
 /** 首屏窗口：最近 3 轮（至少 4 条消息），单页最多 60 条消息。 */
-export const TURN_WINDOW = { minMessages: 4, minTurns: 3 } as const
-export const PAGE_MAX_MESSAGES = 60
+const TURN_WINDOW = { minMessages: 4, minTurns: 3 } as const
+const PAGE_MAX_MESSAGES = 60
 const GAP_MAX_PAGES = 8
 
 interface EventsPage {
@@ -213,7 +213,7 @@ interface EventsPage {
   cursor?: number
 }
 
-export interface SessionFollow {
+interface SessionFollow {
   state: FollowState
   loadOlder(): Promise<void>
   loadingOlder: boolean

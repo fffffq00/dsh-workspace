@@ -21,7 +21,7 @@ import { WorkflowSection } from './WorkflowSection.js'
 import { TeamSection } from './TeamSection.js'
 import { IconChevron } from '../sidebar/ui.js'
 
-export interface TasksTabProps {
+interface TasksTabProps {
   t: Translate
   api: WorkspaceApi
   host: TasksHost

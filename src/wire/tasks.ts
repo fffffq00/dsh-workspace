@@ -10,7 +10,7 @@
  */
 
 /** 子代理当前状态：running = 宿主目录标记为运行中；idle = 未在运行（已结束或等待追问）。 */
-export type SubagentState = 'running' | 'idle'
+type SubagentState = 'running' | 'idle'
 
 /** 一次工具调用的摘要（最近一次 / 正在执行的那次）。 */
 export interface ToolBrief {
@@ -44,9 +44,9 @@ export interface SubagentLiveResult {
   live: Record<string, SubagentLiveView>
 }
 
-export type WorkflowAgentOutcome = 'completed' | 'failed' | 'cancelled'
-export type WorkflowStopReason = 'completed' | 'cancelled' | 'error'
-export type WorkflowRunStatus = 'running' | 'completed' | 'cancelled' | 'failed'
+type WorkflowAgentOutcome = 'completed' | 'failed' | 'cancelled'
+type WorkflowStopReason = 'completed' | 'cancelled' | 'error'
+type WorkflowRunStatus = 'running' | 'completed' | 'cancelled' | 'failed'
 
 export interface WorkflowRunMember {
   /** 工作流脚本里 agent() 调用的序号（start / end 配对用）。 */
@@ -59,7 +59,7 @@ export interface WorkflowRunMember {
   outcome?: WorkflowAgentOutcome
 }
 
-export interface WorkflowRunPhase {
+interface WorkflowRunPhase {
   /** undefined = 未分阶段的成员。 */
   title?: string
   members: WorkflowRunMember[]

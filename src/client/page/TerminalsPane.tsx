@@ -89,7 +89,7 @@ function NewTerminalButton(props: {
   )
 }
 
-export interface TerminalsPaneProps {
+interface TerminalsPaneProps {
   t: Translate
   model: WorkspaceModel
   terminals: TerminalInfo[]

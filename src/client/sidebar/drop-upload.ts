@@ -10,7 +10,7 @@
 import type { UploadItem } from './file-menu.js'
 
 /** 单次拖放最多上传的文件数（防止误拖整个大目录把浏览器卡死）。 */
-export const DROP_MAX_FILES = 5000
+const DROP_MAX_FILES = 5000
 
 export class DropTooManyError extends Error {}
 

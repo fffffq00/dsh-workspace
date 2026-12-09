@@ -18,13 +18,13 @@ const TOUCH_SAVE_MS = 60_000
 /** 设备上限：超出时挤掉最久未活跃的，防止被反复登录撑大文件。 */
 const MAX_DEVICES = 50
 
-export type LoginResult =
+type LoginResult =
   | { ok: true; token: string; device: LanDevice }
   | { ok: false; reason: 'locked'; retryAfterMs: number }
   | { ok: false; reason: 'wrong'; remaining: number }
   | { ok: false; reason: 'unset' }
 
-export interface PasswordSource {
+interface PasswordSource {
   mode(): 'fixed' | 'random'
   fixedHash(): string | undefined
   randomPassword(): string | undefined

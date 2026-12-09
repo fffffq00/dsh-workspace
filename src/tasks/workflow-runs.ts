@@ -28,7 +28,7 @@ function seqOf(data: Record<string, unknown>): number | undefined {
 }
 
 /** 只挑出 tool-workflow/* 事件（并收窄结构）。 */
-export function workflowEventsOf(events: readonly unknown[]): SessionEventLike[] {
+function workflowEventsOf(events: readonly unknown[]): SessionEventLike[] {
   const out: SessionEventLike[] = []
   for (const raw of events) {
     // 先做廉价的前缀判断：长会话里绝大多数事件都不是 workflow 事件。

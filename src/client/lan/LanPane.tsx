@@ -29,7 +29,7 @@ import { whoami } from './whoami.js'
 import { Qr } from './Qr.js'
 import { deviceName, relTime } from './format.js'
 
-export interface LanPaneProps {
+interface LanPaneProps {
   t: Translate
   call: ReturnType<typeof useWorkspace>['call']
   notify(text: string): void

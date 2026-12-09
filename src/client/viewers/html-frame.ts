@@ -14,7 +14,7 @@ import { hasOwnCsp, probeInsertAt, type ProbeMessage } from '../../wire/preview-
 export const HTML_SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals'
 
 /** 预览怎么加载：src = iframe 直接指向预览路由；srcdoc = 内联资源后写进 srcdoc。 */
-export type FrameLoad = 'src' | 'srcdoc'
+type FrameLoad = 'src' | 'srcdoc'
 
 /**
  * 选择加载方式。
@@ -58,7 +58,7 @@ export function withBaseHref(html: string, href: string): string {
 /** 探针等待上限：超过仍没收到 load 回报，提示用户去看 DevTools。 */
 export const PROBE_TIMEOUT_MS = 10_000
 
-export interface FramePlan {
+interface FramePlan {
   key: string
   src?: string
   srcDoc?: string
@@ -119,7 +119,7 @@ export function looksLikeSandboxDenial(message: string): boolean {
 }
 
 /** 提示条（查看器按顺序渲染）。 */
-export interface ProbeNote {
+interface ProbeNote {
   tone: 'error' | 'warn' | 'info'
   key: string
   vars?: Record<string, string>

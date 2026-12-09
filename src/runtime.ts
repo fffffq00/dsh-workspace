@@ -33,7 +33,7 @@ import type { LanService } from './lan/service.js'
 import type { RemoteServerHost } from './remote-server/host.js'
 
 /** 插件运行时配置（与 index.ts 的 Config schema 对应）。 */
-export interface RuntimeConfig {
+interface RuntimeConfig {
   transferConcurrency: number
   commandTimeoutMs: number
   connectTimeoutMs: number
@@ -99,14 +99,14 @@ export interface WorkspaceRuntime {
   dispose(): void
 }
 
-export interface WebState {
+interface WebState {
   /** 终端 WebSocket、文件上传 / 下载、资源路由是否已挂到宿主 webServer 上。 */
   mounted: boolean
   /** 编辑器资源目录（构建产物 lib/assets）；未设置时编辑器不可用。 */
   assetsDir: string | undefined
 }
 
-export interface HostServices {
+interface HostServices {
   /** 宿主插件管理器（安装 / 升级插件）；纯 dsh web 等环境可能没有。 */
   pluginManager: PluginManagerLike | undefined
   /** 宿主会话服务：按 sessionId 取 cwd（本地文件管理 / Git 仓库据此确定根目录）。 */
@@ -128,7 +128,7 @@ export interface SessionsLike {
   get(id: string): { header?: { cwd?: string }; snapshotEvents?(): readonly unknown[] } | undefined
 }
 
-export interface RuntimeOverrides {
+interface RuntimeOverrides {
   /** 测试替身：不走真实 SSH 的 shell 打开器。 */
   shellOpener?: ShellOpener
   /** 测试用：不持久化「最近终端」。 */

@@ -16,7 +16,7 @@
 export { UNKNOWN_PLUGIN } from '../wire/remote-server.js'
 
 /** 默认不同步的插件及原因（原因会直接展示给用户）。 */
-export interface LocalOnlyPlugin {
+interface LocalOnlyPlugin {
   name: string
   /** 为什么默认不同步（UI 提示文案用中文，界面翻译在 locale 里另配）。 */
   reason: string
@@ -30,7 +30,7 @@ export interface LocalOnlyPlugin {
  * 2. 只操作**本机**磁盘 / 本机进程（插件管理器、回滚、本地技能目录）；
  * 3. 是会话侧的上下文处理（记忆、上下文压缩），远端不跑对话。
  */
-export const LOCAL_ONLY_PLUGINS: readonly LocalOnlyPlugin[] = Object.freeze([
+const LOCAL_ONLY_PLUGINS: readonly LocalOnlyPlugin[] = Object.freeze([
   { name: '@yh4922/dsh-workspace', reason: '本插件自身，由引导器单独安装' },
   { name: 'dsh-plugin', reason: '插件管理器，只在本地界面使用' },
   { name: 'dsh-skill-hub', reason: '技能中枢是纯界面插件' },

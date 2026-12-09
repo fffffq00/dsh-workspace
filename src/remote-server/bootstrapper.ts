@@ -137,7 +137,7 @@ export class BootstrapError extends Error {
   }
 }
 
-export interface BootstrapOptions {
+interface BootstrapOptions {
   /** 规范化主机键，写进状态文件防串机。 */
   hostKey: string
   config: RemoteServerConfig

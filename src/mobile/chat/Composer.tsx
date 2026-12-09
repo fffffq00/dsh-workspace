@@ -30,7 +30,7 @@ export interface OutgoingPrompt {
   files: FileAtt[]
 }
 
-export interface ComposerProps {
+interface ComposerProps {
   sessionId: string
   running: boolean
   /** 乐观显示：发送开始。 */
@@ -246,7 +246,7 @@ export interface CatalogModel {
   name: string
   reasoning?: { defaultEffort?: string }
 }
-export interface CatalogGroup {
+interface CatalogGroup {
   id: string
   name: string
   models: CatalogModel[]
@@ -256,7 +256,7 @@ export interface ModelCatalog {
   groups: CatalogGroup[]
 }
 
-export interface ModelPickerProps {
+interface ModelPickerProps {
   catalog?: ModelCatalog
   current?: { provider: string; model: string }
   onSelect(provider: string, model: CatalogModel): void

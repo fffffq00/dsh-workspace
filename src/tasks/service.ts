@@ -12,7 +12,7 @@ import { foldActivity } from './subagent-activity.js'
 import { foldWorkflowRuns, mergeWorkflowEvents } from './workflow-runs.js'
 
 /** 一次最多折叠多少个子会话（超大的子代理树只报前面这些，避免一次请求扫上百份日志）。 */
-export const LIVE_MAX_SESSIONS = 200
+const LIVE_MAX_SESSIONS = 200
 
 /**
  * 任务树每个会话的活动摘要。树根没有 state（宿主目录不给根分类，浏览器从会话列表自己知道）。

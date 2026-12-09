@@ -10,7 +10,7 @@
 import type { WireConnectionMode } from '../../wire/remote-server.js'
 
 /** 主按钮的动作。 */
-export type PrepPrimaryAction =
+type PrepPrimaryAction =
   /** 还在引导中，按钮禁用。 */
   | 'waiting'
   /** full-proxy：就绪后在新标签页打开远端 Web 页面。 */
@@ -18,7 +18,7 @@ export type PrepPrimaryAction =
   /** tool-offload：就绪后只进入本地工作区，不访问远端页面。 */
   | 'enter-workspace'
 
-export interface PrepCompletion {
+interface PrepCompletion {
   /** 进度条下方的提示文案 key。 */
   hintKey: string
   /** 主按钮文案 key。 */

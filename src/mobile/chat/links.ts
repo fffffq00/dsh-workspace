@@ -13,7 +13,7 @@ export interface FileRef {
   line?: number
 }
 
-export interface TextPiece {
+interface TextPiece {
   text: string
   ref?: FileRef
 }
@@ -79,7 +79,7 @@ export function wholeFileRef(text: string): FileRef | undefined {
   return pieces.length === 1 && pieces[0]?.ref !== undefined ? pieces[0].ref : undefined
 }
 
-export function isAbsolutePath(p: string): boolean {
+function isAbsolutePath(p: string): boolean {
   return p.startsWith('/') || p.startsWith('~') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
 }
 

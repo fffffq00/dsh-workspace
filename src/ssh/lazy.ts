@@ -16,7 +16,7 @@ import { createRequire } from 'node:module'
  */
 
 /** ssh2 模块的最小结构约束，避免把整个 @types/ssh2 拖进运行时契约。 */
-export interface Ssh2Module {
+interface Ssh2Module {
   Client: new () => unknown
   utils?: unknown
 }

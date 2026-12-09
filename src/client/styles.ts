@@ -15,7 +15,7 @@ import { MEMORY_CSS } from './memory/styles.js'
 import { H5_CSS, LAN_CSS } from './lan/styles.js'
 import { REMOTE_SERVER_CSS } from './remote-server-styles.js'
 
-export const STYLE_ID = 'dsh-workspace-styles'
+const STYLE_ID = 'dsh-workspace-styles'
 
 export const CSS = `
 .dshws-page {

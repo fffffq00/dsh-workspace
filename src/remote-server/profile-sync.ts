@@ -26,7 +26,7 @@ export const WORKSPACE_REGISTRY_FILE = 'storages/workspace.json'
 
 // ---------------------------------------------------------------- 凭据
 
-export interface CredentialsSummary {
+interface CredentialsSummary {
   /** `refs:` 里的凭据名（如 TIANXUN_API_KEY）。不含值。 */
   refs: string[]
   /** `records:` 里的记录键（如 deepseek-account-platform/default）。不含值。 */
@@ -35,7 +35,7 @@ export interface CredentialsSummary {
   bytes: number
 }
 
-export interface CredentialsFile {
+interface CredentialsFile {
   /** 文件原文（可能为空串 = 本机没有凭据库）。 */
   text: string
   summary: CredentialsSummary
@@ -47,7 +47,7 @@ export interface CredentialsFile {
  * 刻意返回原文而不是解析后的对象：合并逻辑要保留每一条的原始写法（引号、缩进、
  * 注释），解析再序列化会把 DSH 自己写的格式搅乱，也会让 diff 变得不可读。
  */
-export function readLocalCredentials(home = dshHome()): CredentialsFile {
+function readLocalCredentials(home = dshHome()): CredentialsFile {
   const file = path.join(home, CREDENTIALS_FILE)
   if (!existsSync(file)) return { text: '', summary: { refs: [], records: [], bytes: 0 } }
   let text = ''
@@ -286,7 +286,7 @@ function splitPatchEntries(text: string): PatchEntry[] {
 // ---------------------------------------------------------------- 工作区注册表
 
 /** storage-json 的 single-layout 单元形状（只声明我们真正读写的字段）。 */
-export interface WorkspaceRegistryFile {
+interface WorkspaceRegistryFile {
   unit?: { name?: string; version?: number }
   global?: {
     initialized?: boolean
@@ -299,7 +299,7 @@ export interface WorkspaceRegistryFile {
   tables?: { workspaces?: Record<string, WorkspaceRecord> }
 }
 
-export interface WorkspaceRecord {
+interface WorkspaceRecord {
   path: string
   title: string
   sessionIds: string[]
@@ -307,7 +307,7 @@ export interface WorkspaceRecord {
   updatedAt: string
 }
 
-export interface WorkspaceRegistration {
+interface WorkspaceRegistration {
   /** 合并后的完整文件内容（JSON 文本）。 */
   text: string
   /** 本次注册（或命中的已有）工作区 id。 */
@@ -318,7 +318,7 @@ export interface WorkspaceRegistration {
   path: string
 }
 
-export interface WorkspaceRegisterOptions {
+interface WorkspaceRegisterOptions {
   /** 远端绝对路径（POSIX）。 */
   path: string
   /** 标题（默认取路径最后一段）。 */
@@ -449,9 +449,9 @@ function randomId(): string {
 // ---------------------------------------------------------------- 记忆（可选）
 
 /** 作用域记忆里要单向同步到远端的文件（相对 `~/.dsh`）。 */
-export const MEMORY_FILES = ['workspaces/memory/global.json', 'workspaces/memory/settings.json'] as const
+const MEMORY_FILES = ['workspaces/memory/global.json', 'workspaces/memory/settings.json'] as const
 
-export interface MemorySnapshot {
+interface MemorySnapshot {
   files: Array<{ path: string; content: string }>
   /** 命中的全局记忆条目数（只用于日志）。 */
   entries: number
@@ -463,7 +463,7 @@ export interface MemorySnapshot {
  * 只同步「全局记忆 + 设置」，不同步项目记忆：项目记忆绑定本机工作区 uuid，
  * 直接搬到远端只会变成一堆指向不存在工作区的孤儿记录。
  */
-export function readLocalMemory(home = dshHome()): MemorySnapshot {
+function readLocalMemory(home = dshHome()): MemorySnapshot {
   const files: Array<{ path: string; content: string }> = []
   let entries = 0
   for (const relative of MEMORY_FILES) {
@@ -536,7 +536,7 @@ function idOf(entry: unknown): string | undefined {
 
 // ---------------------------------------------------------------- 宿主装配
 
-export interface ProfileSyncOptions {
+interface ProfileSyncOptions {
   /** DSH home；默认 `~/.dsh`。 */
   home?: string
   /** 是否同步全局记忆（默认 false：记忆带个人内容，要用户显式勾选）。 */

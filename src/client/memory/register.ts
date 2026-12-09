@@ -20,7 +20,7 @@ import { SessionMemoryTab } from './SessionMemoryTab.js'
 import { FitView } from '../sidebar/fit-height.js'
 import { onMemoryPending } from './pending-bus.js'
 
-export const CONV_MEMORY_ID = 'dsh-workspace.conversation.memory'
+const CONV_MEMORY_ID = 'dsh-workspace.conversation.memory'
 const BUMP_ID = `${CONV_MEMORY_ID}.label-refresh`
 const POLL_MS = 5_000
 

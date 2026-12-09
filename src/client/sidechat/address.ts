@@ -10,14 +10,14 @@
 /** 资源协议（= 地址里的 hostname）；与右侧栏标签 kind 同名，见 sidebar/kinds.ts 的 SIDECHAT_KIND。 */
 export const SIDECHAT_PROTOCOL = 'dshws-sidechat'
 /** 嵌入某个会话的资源地址前缀（照搬宿主 subagentchat 的 `dsh-resource://<协议>/session/<id>` 形状）。 */
-export const SIDECHAT_ADDRESS_PREFIX = `dsh-resource://${SIDECHAT_PROTOCOL}/session/`
+const SIDECHAT_ADDRESS_PREFIX = `dsh-resource://${SIDECHAT_PROTOCOL}/session/`
 /** 侧栏标签的地址匹配（右侧栏注册用）。 */
 export const SIDECHAT_PATTERN = `dsh-resource://${SIDECHAT_PROTOCOL}/**`
 
 /** 线程标题前缀（与 better-sidebar 的 SIDE_LABEL_PREFIX 一致，左侧会话列表里一眼认出侧边对话）。 */
-export const SIDE_TITLE_PREFIX = 'Side: '
+const SIDE_TITLE_PREFIX = 'Side: '
 /** 标题里保留的父会话标题字数（按 Unicode 码点计）。 */
-export const SIDE_TITLE_CHARS = 20
+const SIDE_TITLE_CHARS = 20
 
 export interface SidechatAddress {
   childId: string

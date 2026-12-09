@@ -26,7 +26,7 @@ import {
 import { messageOf } from './useWorkspace.js'
 import { GroupSelect } from './GroupSelect.js'
 
-export interface HostFormProps {
+interface HostFormProps {
   t: Translate
   open: boolean
   /** 编辑时传入；新建时为 undefined。 */

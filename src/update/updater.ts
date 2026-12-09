@@ -35,9 +35,9 @@ export interface PluginManagerLike extends PluginManagerToggleLike {
   cancelInstall?(requestId: string): Promise<unknown> | unknown
 }
 
-export type UpdatePhase = 'idle' | 'downloading' | 'verifying' | 'installing' | 'done' | 'failed'
+type UpdatePhase = 'idle' | 'downloading' | 'verifying' | 'installing' | 'done' | 'failed'
 
-export interface UpdateJob {
+interface UpdateJob {
   phase: UpdatePhase
   /** 正在 / 已经安装的版本。 */
   version?: string
@@ -46,7 +46,7 @@ export interface UpdateJob {
   total?: number
 }
 
-export interface LatestView {
+interface LatestView {
   version: string
   source: LatestRelease['source']
   notes: string
@@ -75,7 +75,7 @@ export interface UploadView {
   relation: 'newer' | 'same' | 'older' | 'unknown'
 }
 
-export interface UpdaterDeps {
+interface UpdaterDeps {
   /** 本插件 package.json 路径（包根目录下）。 */
   packageFile: string
   /** 安装包存放目录。 */

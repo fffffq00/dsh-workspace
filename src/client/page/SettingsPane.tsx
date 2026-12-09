@@ -15,7 +15,7 @@ import { emitTakeoverChange } from '../workspace/takeover.js'
 import type { useWorkspace } from './useWorkspace.js'
 import { UpdateSection } from './UpdateSection.js'
 
-export interface SettingsPaneProps {
+interface SettingsPaneProps {
   t: Translate
   call: ReturnType<typeof useWorkspace>['call']
   /** 保险箱尚未初始化时为 null（自动解锁不可用）。 */

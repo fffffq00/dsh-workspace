@@ -16,7 +16,7 @@ import type { RemoteServerStatusView, WireConnectionMode, WireServerPhase } from
 import { ServerProgress, showsProgress } from './RemoteServerProgress.js'
 import { messageOf } from './useWorkspace.js'
 
-export interface WorkspacePropertiesModalProps {
+interface WorkspacePropertiesModalProps {
   t: Translate
   api: WorkspaceApi
   open: boolean

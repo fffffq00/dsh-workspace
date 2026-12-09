@@ -27,7 +27,7 @@ export interface WorkspaceItem {
   updatedAt?: string
 }
 
-export interface WorkspacesSnapshot {
+interface WorkspacesSnapshot {
   items?: WorkspaceItem[]
   archivedSessionIds?: string[]
   phase?: string
@@ -50,7 +50,7 @@ export interface SessionsSnapshot {
   phase?: string
 }
 
-export type StatusSnapshot = Map<string, { running?: boolean }> | undefined
+type StatusSnapshot = Map<string, { running?: boolean }> | undefined
 
 interface HostCtx {
   get(name: string): unknown
@@ -175,7 +175,7 @@ export function workspaceName(item: WorkspaceItem, fallbackDefault: string): str
 }
 
 /** 会话是否显示在列表里：隐藏子代理、已归档；空白会话只在它是当前会话时显示（与宿主侧栏一致）。 */
-export function visibleSession(row: SessionRow | undefined, archived: ReadonlySet<string>, currentKey: string | undefined): row is SessionRow {
+function visibleSession(row: SessionRow | undefined, archived: ReadonlySet<string>, currentKey: string | undefined): row is SessionRow {
   if (row === undefined) return false
   if (row.origin === 'subagent' || archived.has(row.id)) return false
   if (row.blank === true && row.id !== currentKey) return false

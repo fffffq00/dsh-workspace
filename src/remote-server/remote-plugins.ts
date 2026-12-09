@@ -67,7 +67,7 @@ export function versionOf(remote: RemoteProfileState | undefined, name: string):
 // ---------------------------------------------------------------- 启停：补丁行的增删
 
 /** 补丁文件里的一个顶层条目（`- id: ...` 开头的块）及其行区间。 */
-export interface PatchBlock {
+interface PatchBlock {
   /** 起始行下标（含）。 */
   start: number
   /** 结束行下标（不含）。 */
@@ -149,7 +149,7 @@ export function isDisabledInPatch(text: string, name: string): boolean {
 }
 
 /** 补丁行 id：直接用包名（与宿主 `writePluginEnabled` 的写法一致）。 */
-export function patchIdOf(name: string): string {
+function patchIdOf(name: string): string {
   return name
 }
 
@@ -263,7 +263,7 @@ export async function readRemotePlugins(shell: RemoteShell): Promise<{ state: Re
   return { state: parseRemoteProfile(raw), patch: await readRemotePatchText(shell), raw }
 }
 
-export class RemotePluginError extends Error {}
+class RemotePluginError extends Error {}
 
 /** 把远端清单映射成前端行（内置 / 本插件自身已过滤）。 */
 export function toHostRows(state: RemoteProfileState, patch: string, autoSync: readonly string[]): RemoteHostPluginRow[] {
@@ -367,7 +367,7 @@ export async function removeRemotePlugin(
 }
 
 /** 取输出的最后一行（错误提示用）。 */
-export function lastLine(result: ShellResult): string {
+function lastLine(result: ShellResult): string {
   const text = `${result.stderr}\n${result.stdout}`.trim()
   if (text === '') return '（无输出）'
   const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '')

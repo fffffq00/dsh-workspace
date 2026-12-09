@@ -28,7 +28,7 @@ import { randomUUID } from 'node:crypto'
 export type { RemoteLogInfo } from './bootstrapper.js'
 
 /** 前端看到的状态（比隧道状态多一层「引导」语义）。 */
-export type ServerPhase = 'idle' | 'bootstrapping' | 'connecting' | 'ready' | 'reconnecting' | 'error'
+type ServerPhase = 'idle' | 'bootstrapping' | 'connecting' | 'ready' | 'reconnecting' | 'error'
 
 export interface ServerStatus {
   hostKey: string
@@ -62,13 +62,13 @@ export interface ServerStatus {
 }
 
 /** 连接日志的可选元信息（耗时 / 关联 id / 结构化字段）。 */
-export interface LogMeta {
+interface LogMeta {
   durationMs?: number
   opId?: string
   extra?: Record<string, unknown>
 }
 
-export interface RemoteServerServiceDeps {
+interface RemoteServerServiceDeps {
   /** 取某主机的 shell（引导用）。 */
   shellFor(hostId: string): RemoteShell
   /** 取某主机的隧道拨号器。 */

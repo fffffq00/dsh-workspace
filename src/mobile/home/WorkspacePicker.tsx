@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { workspaceLabel, type WorkspaceItem } from '../data/workspaces.js'
 import { Icon } from '../icons.js'
 
-export interface WorkspacePickerProps {
+interface WorkspacePickerProps {
   items: WorkspaceItem[] | undefined
   onPick(workspaceId: string): Promise<void>
   onClose(): void

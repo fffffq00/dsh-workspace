@@ -11,7 +11,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Translate } from '../context.js'
 
-export interface PromptOptions {
+interface PromptOptions {
   title: string
   label?: string
   defaultValue?: string
@@ -22,7 +22,7 @@ export interface PromptOptions {
   selectBaseName?: boolean
 }
 
-export interface ConfirmOptions {
+interface ConfirmOptions {
   title: string
   message: ReactNode
   confirmLabel?: string
@@ -32,7 +32,7 @@ export interface ConfirmOptions {
   danger?: boolean
 }
 
-export interface Dialogs {
+interface Dialogs {
   prompt(options: PromptOptions): Promise<string | null>
   confirm(options: ConfirmOptions): Promise<boolean>
 }

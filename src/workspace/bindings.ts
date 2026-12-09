@@ -102,7 +102,7 @@ export function folderName(input: string): string {
 export const REMOTE_ROOT_SEGMENT = '_root'
 
 /** 占位目录的最大层级：更深的远程路径把剩余部分折叠成一个短哈希段，防止占位目录超出 Windows 的路径长度上限。 */
-export const MAX_REMOTE_PATH_SEGMENTS = 8
+const MAX_REMOTE_PATH_SEGMENTS = 8
 
 /**
  * 远程绝对路径 → 占位目录的各级段名。

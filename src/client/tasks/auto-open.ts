@@ -21,7 +21,7 @@ import { getSidebarPrefs } from '../sidebar-prefs.js'
 import { probeJobs, probeSessionList, type JobsService, type SessionListStore } from './host.js'
 
 /** 创建时间的容差：宿主与浏览器时钟差、名册首帧延迟。 */
-export const AUTO_OPEN_GRACE_MS = 5000
+const AUTO_OPEN_GRACE_MS = 5000
 /** 记住多少个已见对象 / 作用域（有界，丢最旧的）。 */
 const MAX_SEEN = 5000
 const MAX_SCOPES = 64
@@ -30,7 +30,7 @@ const MAX_FIRED = 500
 const MAX_SUPPRESSED = 200
 export const AUTO_OPEN_STORAGE_KEY = 'dshws.tasksAutoOpen'
 
-export interface TrackedItem {
+interface TrackedItem {
   id: string
   createdAt?: number
 }
@@ -100,7 +100,7 @@ export function createAutoOpenMemory(storage: StorageLike | undefined = defaultS
   }
 }
 
-export interface NewObjectTracker {
+interface NewObjectTracker {
   /**
    * 观察某作用域（显示中的会话）当前的对象集合，返回本次新出现、且从未触发过的对象 id。
    * @param scope 作用域键（如 'job:<会话>'、'sub:<会话>'），同时是持久去重键的前缀
@@ -142,11 +142,11 @@ export function shouldAutoOpen(prefs: { tasksAutoOpen: boolean; tabs: { tasks: b
 }
 
 /** 视口是否窄屏（与 narrow.ts 的 useNarrow 同一断点）。 */
-export function isNarrowViewport(): boolean {
+function isNarrowViewport(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(`(max-width: ${NARROW_MAX_WIDTH}px)`).matches
 }
 
-export interface AutoOpenDeps {
+interface AutoOpenDeps {
   get(name: string): unknown
   /** 显示中的会话 id（宿主 uiSession.adapter.current）。 */
   currentSession(): string | undefined

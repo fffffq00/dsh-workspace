@@ -102,7 +102,7 @@ export interface Codec {
   create: () => { parse: (value: unknown) => unknown }
 }
 
-export type CodecFactory = (symbol: string, method: MethodName, side: 'in' | 'out') => Codec
+type CodecFactory = (symbol: string, method: MethodName, side: 'in' | 'out') => Codec
 
 /** 生成全部 invocation 描述符。codecFor 由各端注入（宿主用 zod，浏览器用直通）。 */
 export function buildDescriptors(codecFor: CodecFactory): Array<Record<string, unknown>> {

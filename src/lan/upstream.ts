@@ -16,7 +16,7 @@ export interface UpstreamTarget {
   port: number
 }
 
-export const UPSTREAM_HOST = '127.0.0.1'
+const UPSTREAM_HOST = '127.0.0.1'
 
 export function upstreamAuthority(target: UpstreamTarget): string {
   return `${UPSTREAM_HOST}:${target.port}`
@@ -43,7 +43,7 @@ export class UpstreamAuthError extends Error {
 }
 
 /** 从 Set-Cookie 里取出宿主登录 cookie 的 name=value。 */
-export function hostCookieOf(headers: IncomingHttpHeaders): string | undefined {
+function hostCookieOf(headers: IncomingHttpHeaders): string | undefined {
   const list = headers['set-cookie'] ?? []
   for (const line of list) {
     const pair = line.split(';', 1)[0]?.trim() ?? ''

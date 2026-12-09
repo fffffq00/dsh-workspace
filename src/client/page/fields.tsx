@@ -32,7 +32,7 @@ export function Field(props: {
   )
 }
 
-export function Segment<T extends string>(props: {
+function Segment<T extends string>(props: {
   value: T
   options: Array<{ value: T; label: string }>
   onChange: (value: T) => void
@@ -58,7 +58,7 @@ export function Segment<T extends string>(props: {
 // ------------------------------------------------------------------ 认证
 
 // 表单不再提供 SSH Agent；底层仍保留该类型（旧数据要能读）。
-export type AuthKind = 'inherit' | Exclude<AuthInput['kind'], 'agent'>
+type AuthKind = 'inherit' | Exclude<AuthInput['kind'], 'agent'>
 
 /** 认证区块的草稿态。凭据字段只在用户输入时才有值（空串 = 沿用已保存的）。 */
 export interface AuthDraft {

@@ -32,7 +32,7 @@ export interface OpenTarget {
 }
 
 /** 内置编辑器的协议（宿主无条件放行）。 */
-export const BUILTIN_SCHEMES = ['vscode', 'vscode-insiders', 'cursor', 'zed', 'windsurf', 'http', 'https'] as const
+const BUILTIN_SCHEMES = ['vscode', 'vscode-insiders', 'cursor', 'zed', 'windsurf', 'http', 'https'] as const
 
 /** 无论如何都不放行的协议：可直接读写本机文件、执行脚本，或历史上被用于远程代码执行的 Windows 协议。 */
 const DENIED_SCHEME = /^(file|javascript|data|vbscript|blob|about|jar|ms-[\w.+-]*|search-ms|search|shell|mk|res|its|hcp)$/i

@@ -75,9 +75,9 @@ interface VaultFileShape {
 // ------------------------------------------------------------------ 错误
 
 /** 保险箱锁定时需要凭据的操作抛出的错误码。 */
-export const VAULT_LOCKED = 'vault_locked'
+const VAULT_LOCKED = 'vault_locked'
 /** 尚未设置主密码时写入凭据抛出的错误码。 */
-export const VAULT_UNINITIALIZED = 'vault_uninitialized'
+const VAULT_UNINITIALIZED = 'vault_uninitialized'
 
 export class VaultLockedError extends Error {
   readonly code = VAULT_LOCKED
@@ -96,7 +96,7 @@ export class VaultUninitializedError extends Error {
 }
 
 /** updateHost 的补丁。键存在即表示「要改」；auth/proxy 值为 null 表示移除（改为继承分组）。 */
-export type HostPatch = Partial<Omit<HostRecord, 'id' | 'createdAt' | 'updatedAt' | 'auth' | 'proxy'>> & {
+type HostPatch = Partial<Omit<HostRecord, 'id' | 'createdAt' | 'updatedAt' | 'auth' | 'proxy'>> & {
   auth?: HostAuth | null
   proxy?: HostProxy | null
 }

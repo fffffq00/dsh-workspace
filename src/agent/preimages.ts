@@ -15,7 +15,7 @@ import { renameWithRetry } from '../fs-atomic.js'
 import path from 'node:path'
 import { pluginRoot, safeSegment } from '../paths.js'
 
-export interface PreimageEntry {
+interface PreimageEntry {
   hostId: string
   path: string
   /** 改动前文件不存在（本会话新建的文件）。 */

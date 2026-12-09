@@ -18,15 +18,15 @@
  */
 
 /** 运行时根目录（远端，含 `$HOME`，由远端 shell 展开）。 */
-export const RUNTIME_ROOT = '$HOME/.dsh/dsh-workspace'
-export const RUNTIME_NODE_DIR = `${RUNTIME_ROOT}/node`
-export const RUNTIME_PNPM_HOME = `${RUNTIME_ROOT}/pnpm`
+const RUNTIME_ROOT = '$HOME/.dsh/dsh-workspace'
+const RUNTIME_NODE_DIR = `${RUNTIME_ROOT}/node`
+const RUNTIME_PNPM_HOME = `${RUNTIME_ROOT}/pnpm`
 
 /** 隔离运行时的可执行文件路径（远端，含 `$HOME`）。 */
 export const RUNTIME_NODE_BIN = `${RUNTIME_NODE_DIR}/bin/node`
 
 /** Node 官方发行版的下载源（只取 latest-v24.x，避免硬编码具体小版本）。 */
-export const NODE_DIST_BASE = 'https://nodejs.org/dist/latest-v24.x'
+const NODE_DIST_BASE = 'https://nodejs.org/dist/latest-v24.x'
 
 /**
  * 运行时环境变量（POSIX shell，export 形式）。
@@ -116,7 +116,7 @@ export function nodeArchOf(uname: string): 'x64' | 'arm64' | undefined {
 }
 
 /** Node 发行版 tarball 的文件名（version 形如 `v24.9.0`）。 */
-export function nodeTarballName(arch: 'x64' | 'arm64', version: string): string {
+function nodeTarballName(arch: 'x64' | 'arm64', version: string): string {
   return `node-${version}-linux-${arch}.tar.gz`
 }
 
@@ -143,7 +143,7 @@ export function runtimeProbeCommand(): string {
   ].join('\n')
 }
 
-export interface RuntimeProbe {
+interface RuntimeProbe {
   nodeVersion: string | undefined
   nodePresent: boolean
   npmPresent: boolean
@@ -180,7 +180,7 @@ export function runtimeBinaryProbeCommand(): string {
   ].join('\n')
 }
 
-export interface BinaryProbe {
+interface BinaryProbe {
   nodeOk: boolean
   nodeVersion?: string
   dshOk: boolean

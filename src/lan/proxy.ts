@@ -18,7 +18,7 @@ import { LAN_PROXY_MARK } from './local-route.js'
 import { loginPage, pickLang } from './login-page.js'
 import { UpstreamAuthError, requestFor, upstreamAuthority, upstreamOrigin, type UpstreamAuth, type UpstreamTarget } from './upstream.js'
 
-export interface LanProxyOptions {
+interface LanProxyOptions {
   host: string
   port: number
   tls?: { key: string; cert: string }
@@ -34,12 +34,12 @@ const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'pro
 /** 上游信任围栏会据这些头判断来源，或会泄露 / 伪造身份：一律去掉。 */
 const STRIPPED = new Set(['sec-fetch-site', 'x-dsh-desktop-renderer', 'forwarded', 'x-real-ip'])
 
-export function clientIp(req: IncomingMessage): string {
+function clientIp(req: IncomingMessage): string {
   const raw = req.socket.remoteAddress ?? ''
   return raw.startsWith('::ffff:') ? raw.slice(7) : raw
 }
 
-export function readCookie(header: string | undefined, name: string): string | undefined {
+function readCookie(header: string | undefined, name: string): string | undefined {
   if (header === undefined) return undefined
   for (const part of header.split(';')) {
     const at = part.indexOf('=')
@@ -49,7 +49,7 @@ export function readCookie(header: string | undefined, name: string): string | u
 }
 
 /** 去掉插件 cookie 与外来的宿主 cookie（防止手机端伪造），再拼上代理持有的宿主 cookie。 */
-export function rewriteCookie(header: string | undefined, hostCookie: string): string {
+function rewriteCookie(header: string | undefined, hostCookie: string): string {
   const kept = (header ?? '')
     .split(';')
     .map((s) => s.trim())
@@ -58,7 +58,7 @@ export function rewriteCookie(header: string | undefined, hostCookie: string): s
 }
 
 /** 请求头改写：让上游看到的是本机回环的同源请求。 */
-export function rewriteRequestHeaders(headers: IncomingHttpHeaders, target: UpstreamTarget, hostCookie: string, upgrade: boolean): OutgoingHttpHeaders {
+function rewriteRequestHeaders(headers: IncomingHttpHeaders, target: UpstreamTarget, hostCookie: string, upgrade: boolean): OutgoingHttpHeaders {
   const out: OutgoingHttpHeaders = {}
   for (const [key, value] of Object.entries(headers)) {
     if (value === undefined) continue
@@ -89,7 +89,7 @@ export function rewriteRequestHeaders(headers: IncomingHttpHeaders, target: Upst
 }
 
 /** 响应头改写：去掉宿主 cookie（不能落到手机上）、把指向上游的绝对 Location 改回相对路径。 */
-export function rewriteResponseHeaders(headers: IncomingHttpHeaders, target: UpstreamTarget): OutgoingHttpHeaders {
+function rewriteResponseHeaders(headers: IncomingHttpHeaders, target: UpstreamTarget): OutgoingHttpHeaders {
   const out: OutgoingHttpHeaders = {}
   for (const [key, value] of Object.entries(headers)) {
     if (value === undefined) continue
@@ -108,7 +108,7 @@ export function rewriteResponseHeaders(headers: IncomingHttpHeaders, target: Ups
 }
 
 /** 浏览器跨站请求（Origin 与 Host 不一致）直接拒绝：SameSite 之外再挡一层 CSRF / 跨站 WebSocket。 */
-export function crossOrigin(req: IncomingMessage): boolean {
+function crossOrigin(req: IncomingMessage): boolean {
   const origin = req.headers.origin
   if (origin === undefined || origin === 'null') return origin === 'null'
   try {

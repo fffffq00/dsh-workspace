@@ -24,7 +24,7 @@ const DOWNLOAD_TIMEOUT_MS = 5 * 60_000
 export const MAX_PACKAGE_BYTES = 50 * 1024 * 1024
 
 /** 一个可下载的安装包地址与其校验值。 */
-export interface DownloadCandidate {
+interface DownloadCandidate {
   url: string
   /** sha256 十六进制（GitHub 资产摘要）。 */
   sha256?: string
@@ -66,7 +66,7 @@ function versionedAsset(version: string): string {
 }
 
 /** npm 同版本 tarball 地址（固定规则，不用额外查询）。 */
-export function npmTarballUrl(version: string): string {
+function npmTarballUrl(version: string): string {
   const bare = PLUGIN_PACKAGE.split('/')[1] as string
   return `${NPM_REGISTRY}/${PLUGIN_PACKAGE}/-/${bare}-${version}.tgz`
 }
@@ -167,7 +167,7 @@ function describe(error: unknown): string {
 }
 
 /** 校验失败：不是网络问题，换下一个地址也不该静默通过，直接报出。 */
-export class ChecksumError extends Error {
+class ChecksumError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'ChecksumError'
@@ -178,7 +178,7 @@ export class ChecksumError extends Error {
  * 把一个候选地址下载到 dest（先写 .part，校验通过再改名）。
  * @param onProgress 已收字节 / 总字节（未知时为 undefined）
  */
-export async function downloadTo(
+async function downloadTo(
   candidate: DownloadCandidate,
   dest: string,
   onProgress: (received: number, total: number | undefined) => void,

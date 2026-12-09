@@ -32,7 +32,7 @@ export interface FileIO {
   download(): void
 }
 
-export function isLocalHost(hostId: string): boolean {
+function isLocalHost(hostId: string): boolean {
   return hostId.startsWith('local:')
 }
 

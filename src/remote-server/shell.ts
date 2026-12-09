@@ -27,7 +27,7 @@ export interface ShellResult {
   truncated: boolean
 }
 
-export interface ShellOptions {
+interface ShellOptions {
   timeoutMs?: number
   maxBytes?: number
   /** 写入命令 stdin 的内容（写完后关闭）。 */
@@ -60,7 +60,7 @@ export function shQuote(value: string): string {
  * **node / npm / pnpm / dsh 一律不走这里** —— 它们由 runtime.ts 的隔离运行时提供，
  * 避免误用远端系统、Conda 或 nvm 里的旧版 Node。
  */
-export const PATH_PREAMBLE =
+const PATH_PREAMBLE =
   'export PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'
 
 /**
@@ -79,7 +79,7 @@ export function withPath(script: string): string {
 }
 
 /** 双引号形式：让远端展开 $HOME，同时防止路径被分词。仅用于我们自己的固定路径。 */
-export function dqPath(path: string): string {
+function dqPath(path: string): string {
   return `"${path}"`
 }
 
@@ -143,7 +143,7 @@ export function ok(result: ShellResult): boolean {
  * 代理环境变量（export 形式，供 heredoc 脚本继承）。
  * 只作用于这一条命令，绝不写远端 dotfile。
  */
-export function proxyEnv(proxy: string | undefined): string {
+function proxyEnv(proxy: string | undefined): string {
   const value = proxy?.trim()
   if (value === undefined || value === '') return ''
   const quoted = shQuote(value)

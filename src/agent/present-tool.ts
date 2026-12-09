@@ -19,15 +19,15 @@ import type { AgentBackend } from './backend.js'
 import { RemoteFsError } from './remote-tools.js'
 
 /** 宿主 present 的默认上限（dsh-tool-present Config.maxFiles 默认 8）。 */
-export const PRESENT_MAX_FILES = 8
-export const PRESENTED_EVENT = 'deliverables/presented'
+const PRESENT_MAX_FILES = 8
+const PRESENTED_EVENT = 'deliverables/presented'
 
-export interface PresentFile {
+interface PresentFile {
   path: string
   description?: string
 }
 
-export interface PresentValue {
+interface PresentValue {
   turn: number
   files: PresentFile[]
 }
@@ -46,7 +46,7 @@ export interface TurnBoundarySource {
   stateOf(session: unknown, key: 'turnBoundary'): unknown
 }
 
-export interface RemotePresentDeps {
+interface RemotePresentDeps {
   binding: RemoteBinding
   backend: AgentBackend
   projections: TurnBoundarySource

@@ -23,7 +23,7 @@ export interface WireEvent {
   surfaceOp?: unknown
 }
 
-export type StreamChunk =
+type StreamChunk =
   | { type: 'text-delta'; index: number; text: string }
   | { type: 'reasoning-delta'; index: number; text: string }
   | { type: 'tool-call-delta'; index: number; id: string; name?: string; argumentsDelta: string }
@@ -61,10 +61,10 @@ export interface FileAtt {
   bytes?: number
 }
 
-export type ToolStatus = 'running' | 'ok' | 'error' | 'interrupted'
+type ToolStatus = 'running' | 'ok' | 'error' | 'interrupted'
 
 /** 一条注入的上下文（非人类输入的 user/message）：来源标签 + 正文。 */
-export interface ContextEntry {
+interface ContextEntry {
   label: string
   text: string
 }
@@ -293,7 +293,7 @@ function textOfContent(content: unknown): string {
 }
 
 /** 工具结果正文：文本块拼接，图片记为「[图片]」。 */
-export function toolResultText(content: unknown): string {
+function toolResultText(content: unknown): string {
   if (typeof content === 'string') return content
   return arr(content)
     .map((b) => {
@@ -382,7 +382,7 @@ function failureMessage(reason: Record<string, unknown> | undefined): string {
   return str(err?.message) ?? str(err?.code) ?? '未知错误'
 }
 
-export interface Transcript {
+interface Transcript {
   items: ChatItem[]
   /** 已落盘的用户 prompt 的 requestId（source.rpcId），用于收掉本地乐观气泡。 */
   rpcIds: Set<string>

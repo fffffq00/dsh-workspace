@@ -25,9 +25,9 @@ import {
 } from '../wire/open-in-sidebar.js'
 
 /** 目标的解析结果（尚未 stat）。 */
-export type OpenPlan = { type: 'url'; url: string; title: string } | { type: 'local'; path: string } | { type: 'remote'; remotePath: string }
+type OpenPlan = { type: 'url'; url: string; title: string } | { type: 'local'; path: string } | { type: 'remote'; remotePath: string }
 
-export interface PlanOptions extends ClassifyOptions {
+interface PlanOptions extends ClassifyOptions {
   /** 会话 cwd（本机会话的相对路径基准）。 */
   cwd?: string
   /** 会话所在的远程工作区；本机会话为 undefined。 */

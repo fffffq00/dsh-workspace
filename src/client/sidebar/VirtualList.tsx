@@ -12,7 +12,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 
-export interface VirtualListProps<T> {
+interface VirtualListProps<T> {
   items: readonly T[]
   itemKey(item: T, index: number): string
   itemHeight(item: T): number

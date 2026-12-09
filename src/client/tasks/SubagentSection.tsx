@@ -16,7 +16,7 @@ import { layoutDag } from './dag.js'
 
 export type SubagentViewMode = 'tree' | 'graph'
 
-export interface SubagentSectionProps {
+interface SubagentSectionProps {
   t: Translate
   root: TaskNode
   list: SessionListSnapshot
@@ -31,7 +31,7 @@ export interface SubagentSectionProps {
 }
 
 /** 节点的一行活动说明：运行中的工具 > 最近文本 > 最近工具。 */
-export function activityLine(t: Translate, view: SubagentLiveView | undefined, running: boolean): string {
+function activityLine(t: Translate, view: SubagentLiveView | undefined, running: boolean): string {
   if (view === undefined) return ''
   const tool = view.lastTool
   if (running && tool !== undefined && !tool.settled) return t('tasks.sub.running', { name: tool.name, detail: tool.detail })

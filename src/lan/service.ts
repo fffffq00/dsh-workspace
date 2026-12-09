@@ -32,7 +32,7 @@ export interface SettingsFace {
   update(ns: string, patch: Record<string, unknown>): Promise<unknown> | unknown
 }
 
-export interface LanServiceDeps {
+interface LanServiceDeps {
   store: LanStore
   /** 证书缓存目录。 */
   dir: () => string
@@ -46,7 +46,7 @@ const DESKTOP_NS = 'desktop-shell'
 const MAX_TIMER = 2 ** 31 - 1
 
 /** 本机全部局域网 IPv4（不含回环、链路本地 169.254）。 */
-export function lanAddresses(): string[] {
+function lanAddresses(): string[] {
   const out: string[] = []
   for (const list of Object.values(networkInterfaces())) {
     for (const item of list ?? []) {
@@ -58,7 +58,7 @@ export function lanAddresses(): string[] {
   return [...new Set(out)]
 }
 
-export class LanError extends Error {}
+class LanError extends Error {}
 
 export class LanService {
   /** 本进程随机生成的本机凭证：只经宿主回环路由下发（经代理拿不到），修改配置必须带上它。 */

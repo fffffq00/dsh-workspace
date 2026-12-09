@@ -17,7 +17,7 @@ import type { WorkspaceApi } from '../api.js'
 import { sessionFileAddress, type RemoteIndex } from './remote-index.js'
 
 /** 宿主卡片文件动作路由（dsh-client-ui-deliverables 的 PRESENT_OPEN_PATH）。 */
-export const PRESENT_OPEN_SUFFIX = '/api/present.open'
+const PRESENT_OPEN_SUFFIX = '/api/present.open'
 /** 返回给 ▾ 菜单的「应用」id：选中它时 POST 带 application=该 id。 */
 export const SIDEBAR_PREVIEW_APP_ID = 'dsh-workspace:sidebar-preview'
 
@@ -70,7 +70,7 @@ export function parsePresentRequest(
  * 处理一次请求：接管时返回 Response，放行时返回 undefined。
  * 先做同步判断（是否远程工作区会话），本地会话不发任何 RPC。
  */
-export async function handlePresentRequest(
+async function handlePresentRequest(
   req: NonNullable<ReturnType<typeof parsePresentRequest>>,
   deps: PresentActionDeps,
   lookup: (sessionId: string, seq: number, index: number) => Promise<string | null>

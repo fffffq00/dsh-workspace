@@ -18,7 +18,7 @@ export function needsAttention(status: RemoteServerStatusView): boolean {
   )
 }
 
-export interface AttentionTarget {
+interface AttentionTarget {
   /** 取哪一条来显示。 */
   target: RemoteServerStatusView
   /** 全部处于 error（没有进行中的）。 */

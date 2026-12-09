@@ -16,7 +16,7 @@ import { HostKeyChangedError, KnownHosts } from './hostkey.js'
  * 代价只是多一次认证握手。
  */
 // agent：Agent 的 bash 命令单独一池 —— 长时间编译 / 测试不拖慢文件传输与终端。
-export type ChannelKind = 'terminal' | 'file' | 'agent'
+type ChannelKind = 'terminal' | 'file' | 'agent'
 
 interface PoolEntry {
   connection: SshConnection | null
@@ -27,7 +27,7 @@ interface PoolEntry {
   epoch: number
 }
 
-export interface PoolOptions {
+interface PoolOptions {
   timeoutMs?: number
   /** 重连最大尝试次数，超过则进入 error 状态。 */
   maxReconnectAttempts?: number
@@ -48,7 +48,7 @@ export interface PoolOptions {
  * - 认证失败 —— 密码错了等多久都是错的；更要紧的是许多服务器装了 fail2ban，
  *   连续几次认证失败会把用户的 IP 封掉，重试等于帮倒忙
  */
-export function isTransientSshError(error: unknown): boolean {
+function isTransientSshError(error: unknown): boolean {
   if (error instanceof HostKeyChangedError) return false
   if (typeof error === 'object' && error !== null) {
     // ssh2 在认证阶段失败时给 error.level = 'client-authentication'。
@@ -67,7 +67,7 @@ const UNREACHABLE_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'
  * 这些挂着的请求会占满浏览器对同一地址的 6 个并发连接，连带正常主机与状态轮询全部排队卡住。
  * 连接中途断开（ECONNRESET、握手前连接丢失）仍按原策略重试 —— 那种多半是网络抖动。
  */
-export function isUnreachableError(error: unknown): boolean {
+function isUnreachableError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
   const e = error as { code?: unknown; level?: unknown; message?: unknown }
   if (typeof e.code === 'string' && UNREACHABLE_CODES.has(e.code)) return true

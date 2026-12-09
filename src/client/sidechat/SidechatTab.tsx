@@ -56,7 +56,7 @@ export async function confirmAndDelete(
   return 'deleted'
 }
 
-export interface SidechatInjected {
+interface SidechatInjected {
   t: Translate
   host: SidechatHost
   actions: SidechatActions
@@ -69,7 +69,7 @@ interface ResourceSnapshot {
   failure?: unknown
 }
 
-export interface SidechatTabProps extends SidechatInjected {
+interface SidechatTabProps extends SidechatInjected {
   useTabInfo(): SidebarTabInfo
   useResource?(address: string): ResourceSnapshot
   SessionProvider?: ComponentType<{ session: SessionReferenceLike; children?: ReactNode }>
@@ -268,7 +268,7 @@ interface SessionShape {
   openState?: string
 }
 
-export interface SidechatConversationProps {
+interface SidechatConversationProps {
   sessionId: string
   useSession?: Selector<SessionShape>
   useConversation?: Selector<{ activeTargets?: { size: number } }>

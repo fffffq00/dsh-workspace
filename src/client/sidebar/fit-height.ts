@@ -26,7 +26,7 @@ export function fitHeight(viewport: number, above: number, below: number, min = 
   return Math.max(min, Math.floor(viewport - above - below))
 }
 
-export function useFitHeight(ref: RefObject<HTMLElement | null>): void {
+function useFitHeight(ref: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const el = ref.current
     if (el === null) return

@@ -83,7 +83,7 @@ function localized(value: unknown): string | Record<string, string> | undefined 
 }
 
 /** 磁盘上的一个已安装插件（来自 profile，不含本机路径包与内置件）。 */
-export interface InstalledPlugin {
+interface InstalledPlugin {
   name: string
   /** profile 里记录的原始 spec（版本范围 / github: 等）。 */
   spec?: string

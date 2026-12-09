@@ -11,7 +11,7 @@ import type { RemoteWorkspaceView } from '../../wire/dto.js'
 /** DSH 文件资源地址前缀（格式与 @deepseek-ai/dsh-util-workspace-path 的 fileAddressFor 一致）。 */
 export const FILE_ADDRESS_PREFIX = 'dsh-resource://file/'
 
-export type FileAddress = { scope: 'session'; sessionId: string; path: string } | { scope: 'absolute'; path: string }
+type FileAddress = { scope: 'session'; sessionId: string; path: string } | { scope: 'absolute'; path: string }
 
 /** 解析 dsh-resource://file/ 地址；非法返回 undefined。 */
 export function parseFileAddress(address: string): FileAddress | undefined {
@@ -162,7 +162,7 @@ export function revealPlan(root: string, target: string): { dirs: string[]; hidd
 export const LOCAL_HOST_PREFIX = 'local:'
 
 /** 侧栏面板的工作区：远程工作区，或本地会话的 cwd。 */
-export interface SideWorkspace extends RemoteWorkspaceView {
+interface SideWorkspace extends RemoteWorkspaceView {
   local: boolean
 }
 

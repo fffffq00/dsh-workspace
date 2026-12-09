@@ -39,7 +39,7 @@ const HOP_BY_HOP = new Set([
   'origin'
 ])
 
-export interface ProxyTarget {
+interface ProxyTarget {
   /** 远端 dsh web 端口（隧道另一端）。 */
   remotePort: number
   /** 远端启动 token。 */
@@ -90,7 +90,7 @@ export function rewritePath(incomingUrl: string, target: ProxyTarget, stripPrefi
   return search === '' ? pathname : `${pathname}?${search}`
 }
 
-export interface ProxyDeps {
+interface ProxyDeps {
   /** 取某主机键的当前目标（未就绪时抛错，由调用方返回 503）。 */
   targetOf(hostKey: string): ProxyTarget | undefined
   /** 把 hostKey 解析成远端端口；undefined 表示未知主机。 */

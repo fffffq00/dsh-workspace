@@ -16,9 +16,9 @@ export const MOBILE_ENTRY = `${MOBILE_PREFIX}/`
  * 「我要桌面版」偏好 cookie。用 cookie 而不是 localStorage：反代在服务端决定是否 302，只能看到 cookie。
  * 名字与登录 cookie（LAN_COOKIE = dshws_lan）不同前缀冲突：代理按 `dshws_lan=` 剥离登录 cookie，不会误伤它。
  */
-export const DESKTOP_COOKIE = 'dshws_desktop'
+const DESKTOP_COOKIE = 'dshws_desktop'
 /** 桌面版偏好记忆 30 天（需求文档 3. 自动跳转）。 */
-export const DESKTOP_COOKIE_MAX_AGE = 30 * 86400
+const DESKTOP_COOKIE_MAX_AGE = 30 * 86400
 
 /**
  * 是否手机 UA。iPad 排除：平板屏幕够宽，桌面版体验更好；iPadOS 13+ 默认伪装成 Macintosh，本来也匹配不到。

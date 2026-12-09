@@ -30,7 +30,7 @@ function oneLine(v: unknown): string | undefined {
   return undefined
 }
 
-export interface ToolSummary {
+interface ToolSummary {
   text: string
   ref?: FileRef
 }

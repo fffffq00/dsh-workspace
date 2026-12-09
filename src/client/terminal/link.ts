@@ -18,9 +18,9 @@ export interface WebSocketLike {
   close(code?: number, reason?: string): void
 }
 
-export type WebSocketFactory = (url: string) => WebSocketLike
+type WebSocketFactory = (url: string) => WebSocketLike
 
-export interface TerminalLinkHandlers {
+interface TerminalLinkHandlers {
   /** 每次（重新）连上时调用：视图应清屏，随后服务端会整段回放。 */
   onAttach(): void
   onOutput(bytes: Uint8Array): void

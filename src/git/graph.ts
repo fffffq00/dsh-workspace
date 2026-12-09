@@ -21,7 +21,7 @@ export interface GraphRow {
   incoming: boolean
 }
 
-export interface GraphInput {
+interface GraphInput {
   hash: string
   parents: string[]
 }

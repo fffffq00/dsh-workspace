@@ -44,7 +44,7 @@ export interface SessionRow {
 
 export const UNTITLED = '未命名会话'
 /** 前台恢复 / 重连后，距上次刷新超过它才重新拉 list。 */
-export const REFRESH_STALE_MS = 30_000
+const REFRESH_STALE_MS = 30_000
 const CACHE_KEY = 'dshws.m.sessions.v1'
 const CACHE_MAX = 80
 
@@ -83,7 +83,7 @@ export function parseSessionList(value: unknown): SessionRow[] {
 }
 
 /** 是否出现在首页列表：子代理会话（有 parentSessionId）与空白会话不展示。 */
-export function isListable(row: Pick<SessionRow, 'parentSessionId' | 'blank'>): boolean {
+function isListable(row: Pick<SessionRow, 'parentSessionId' | 'blank'>): boolean {
   return row.parentSessionId === undefined && !row.blank
 }
 
@@ -95,7 +95,7 @@ export function compareSessions(a: SessionMeta, b: SessionMeta): number {
 }
 
 /** 行 + 工作区 → 摘要（不过滤、不排序）。工作区未到时用缓存字段兜底。 */
-export function toMeta(row: SessionRow, ws: WorkspaceState | undefined, index?: Map<string, { id: string; title: string }>): SessionMeta {
+function toMeta(row: SessionRow, ws: WorkspaceState | undefined, index?: Map<string, { id: string; title: string }>): SessionMeta {
   const owner = ws !== undefined ? (index ?? workspaceIndex(ws)).get(row.sessionId) : undefined
   const workspaceId = ws !== undefined ? owner?.id : row.cachedWorkspaceId
   const workspaceTitle = ws !== undefined ? owner?.title : row.cachedWorkspaceTitle
@@ -113,7 +113,7 @@ export function toMeta(row: SessionRow, ws: WorkspaceState | undefined, index?: 
 }
 
 /** sessionId → 所属工作区（反查 sessionIds）。 */
-export function workspaceIndex(ws: WorkspaceState): Map<string, { id: string; title: string }> {
+function workspaceIndex(ws: WorkspaceState): Map<string, { id: string; title: string }> {
   const m = new Map<string, { id: string; title: string }>()
   for (const w of ws.items) {
     const title = workspaceLabel(w)

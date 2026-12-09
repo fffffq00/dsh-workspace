@@ -16,7 +16,7 @@
 import { LIVE_DETAIL_MAX, LIVE_TEXT_MAX, type SubagentLiveView, type ToolBrief } from '../wire/tasks.js'
 import { asEvent } from '../host-internal/index.js'
 
-export const ACTIVITY_WINDOW = 400
+const ACTIVITY_WINDOW = 400
 
 /** 宿主聊天界面「正在执行」详情的取值顺序（取第一个有值的参数）。 */
 const DETAIL_KEYS = [
@@ -54,7 +54,7 @@ export function toolDetail(name: string, rawArgs: unknown): string {
 }
 
 /** content 块列表里的纯文本（只取 type:'text'）。 */
-export function contentText(content: unknown): string | undefined {
+function contentText(content: unknown): string | undefined {
   if (typeof content === 'string') return content.trim() === '' ? undefined : content
   if (!Array.isArray(content)) return undefined
   const parts: string[] = []

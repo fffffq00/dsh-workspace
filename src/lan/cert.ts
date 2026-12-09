@@ -70,7 +70,7 @@ function ipBytes(ip: string): Buffer | undefined {
   return Buffer.from(ip.split('.').map(Number))
 }
 
-export interface LanCertificate {
+interface LanCertificate {
   key: string
   cert: string
   /** 签发时覆盖的地址（局域网 IP 变化后需要重签）。 */

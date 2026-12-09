@@ -37,7 +37,7 @@ export const DEFAULT_IGNORE: readonly string[] = [
   '.DS_Store'
 ]
 
-export interface IgnoreRule {
+interface IgnoreRule {
   /** 原始写法，便于调试与展示。 */
   source: string
   negate: boolean

@@ -50,7 +50,7 @@ export function memoryRoot(): string {
 }
 
 /** 项目元信息快照：宿主登记丢失后，界面仍能显示它原来是哪个目录。 */
-export interface ProjectMeta {
+interface ProjectMeta {
   title: string
   path: string
   remote?: { hostId: string; host: string; remotePath: string }
@@ -68,9 +68,9 @@ interface ScopeFile {
 }
 
 /** 变更通知：作用域键（候选变化用 'candidates'，设置变化用 'settings'）。 */
-export type MemoryChange = { key: string; sessionId?: string }
+type MemoryChange = { key: string; sessionId?: string }
 
-export interface MemoryStoreOptions {
+interface MemoryStoreOptions {
   root?: string
   /** 会话 → 所属项目 ID（null = 不属于任何项目）。由 scope.ts 提供。 */
   projectOf: (sessionId: string) => string | null
@@ -624,7 +624,7 @@ function compareSessionAware(a: MemoryEntry, b: MemoryEntry): number {
   return compareEntries(a, b)
 }
 
-export function scopeFromKey(key: string): MemoryScope {
+function scopeFromKey(key: string): MemoryScope {
   if (key === 'global') return { layer: 'global' }
   if (key.startsWith('project:')) return { layer: 'project', projectId: key.slice('project:'.length) }
   if (key.startsWith('session:')) return { layer: 'session', sessionId: key.slice('session:'.length) }
@@ -641,7 +641,7 @@ function isEntryLike(value: unknown): value is MemoryEntry {
 
 /** 读入时补齐缺省字段（手工编辑过的文件也能用）。 */
 /** 标题：压成一行、去首尾空白、截到上限；空 = 无标题。 */
-export function cleanTitle(title: string | undefined): string | undefined {
+function cleanTitle(title: string | undefined): string | undefined {
   if (typeof title !== 'string') return undefined
   const flat = title.replace(/\s+/g, ' ').trim().slice(0, MEMORY_TITLE_MAX)
   return flat === '' ? undefined : flat

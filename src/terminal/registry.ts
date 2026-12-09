@@ -30,7 +30,7 @@ export interface OpenShellOptions {
 /** 打开一个远端 shell。实现方负责连接复用、凭据解析、启动命令注入。 */
 export type ShellOpener = (hostId: string, options: OpenShellOptions) => Promise<ShellChannel>
 
-export type TerminalStatus = 'opening' | 'open' | 'exited'
+type TerminalStatus = 'opening' | 'open' | 'exited'
 
 /** 传给浏览器的终端视图。 */
 export interface TerminalView {
@@ -56,7 +56,7 @@ export interface RecentTerminal {
 }
 
 /** 服务端推给视图的控制消息。输出走二进制帧，不经过这里。 */
-export type TerminalControl = { t: 'status'; terminal: TerminalView }
+type TerminalControl = { t: 'status'; terminal: TerminalView }
 
 /** 一个视图（一条 WebSocket）。 */
 export interface TerminalViewer {
@@ -81,7 +81,7 @@ interface Session {
   detachedAt?: number
 }
 
-export interface TerminalRegistryOptions {
+interface TerminalRegistryOptions {
   scrollbackBytes: number
   /** 无人查看的终端多久后回收（毫秒）。0 表示不回收。 */
   detachedTtlMs: number

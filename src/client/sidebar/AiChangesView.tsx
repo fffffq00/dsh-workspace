@@ -17,7 +17,7 @@ import type { AiChangedFile } from '../../wire/ai-changes.js'
 /** 操作类型 → 徽标字母（W 写入 / E 编辑 / D 删除，颜色见 styles.ts 的 .dshws-st）。 */
 const LETTER = { write: 'W', edit: 'E', delete: 'D' } as const
 
-export interface AiChangesViewProps {
+interface AiChangesViewProps {
   t: SidebarBodyProps['t']
   state: AiChangesState
   scope: AiScope

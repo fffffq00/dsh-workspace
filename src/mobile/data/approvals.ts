@@ -29,16 +29,16 @@ export interface ApprovalItem {
   callId?: string
 }
 
-export type ApprovalMap = Record<string, ApprovalItem[]>
+type ApprovalMap = Record<string, ApprovalItem[]>
 
-export interface QuestionItem {
+interface QuestionItem {
   eventId: string
   questions: Question[]
   /** 对应 ask_user_question 的工具调用 id（timed / 可续答时才有）。 */
   callId?: string
 }
 
-export type QuestionMap = Record<string, QuestionItem[]>
+type QuestionMap = Record<string, QuestionItem[]>
 
 type Listener = () => void
 
@@ -50,7 +50,7 @@ interface PendingQuestion extends QuestionItem {
   sessionId: string
 }
 
-export interface ApprovalStore {
+interface ApprovalStore {
   /** 处理一个 $events 下行帧；返回需要自动回 next 的 eventId（不认识的 waterfall）。 */
   handle(frame: unknown): { autoNext?: string }
   reset(): void

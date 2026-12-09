@@ -22,13 +22,13 @@ import { outermost } from '../wire/path-set.js'
 export { outermost }
 
 /** 打包上限：文件数与未压缩总字节（远低于 ZIP 不用 ZIP64 时的 65535 条 / 4GB）。 */
-export const ARCHIVE_MAX_FILES = 10_000
-export const ARCHIVE_MAX_BYTES = 2 * 1024 * 1024 * 1024
+const ARCHIVE_MAX_FILES = 10_000
+const ARCHIVE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 /** 一次最多选中多少个顶层路径。 */
 export const ARCHIVE_MAX_PATHS = 1000
 const MAX_DEPTH = 64
 
-export interface ArchiveStat {
+interface ArchiveStat {
   kind: 'dir' | 'file' | 'other'
   size: number
   mtime: number
@@ -45,7 +45,7 @@ export interface ArchiveSource {
   base(p: string): string
 }
 
-export interface ArchiveEntry {
+interface ArchiveEntry {
   /** 包内名称（正斜杠）。 */
   name: string
   /** 来源路径（目录条目也有）。 */

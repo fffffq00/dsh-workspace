@@ -18,16 +18,16 @@ import { openSessionAttachment, sessionEventsOf, type AttachmentService } from '
 
 export const UPLOAD_TOOL_NAME = 'upload_to_remote'
 /** 单文件上限（方案 Q5）。 */
-export const UPLOAD_MAX_BYTES = 100 * 1024 * 1024
+const UPLOAD_MAX_BYTES = 100 * 1024 * 1024
 
-export interface UploadArgs {
+interface UploadArgs {
   attachment_id: string
   target_path: string
   overwrite?: boolean
   [key: string]: unknown
 }
 
-export interface UploadValue {
+interface UploadValue {
   path: string
   relative: string
   bytes: number
@@ -49,7 +49,7 @@ const queues = new Map<string, Promise<unknown>>()
  * 一个上传最多占住队列多久：前一个上传卡在某个 SFTP 请求上不返回时，到时后面的上传照常进行
  * （卡住的那个仍在后台，但不再挡路）。
  */
-export const UPLOAD_SLOT_TIMEOUT_MS = 10 * 60_000
+const UPLOAD_SLOT_TIMEOUT_MS = 10 * 60_000
 
 function abortError(signal: AbortSignal): unknown {
   return signal.reason ?? new UploadError('upload aborted', 'ABORT_ERR')
@@ -96,7 +96,7 @@ function quoted(value: unknown): string {
  * 执行上传。
  * @throws UploadError 或 RemoteFsError 形状的错误（带 code），文案面向模型
  */
-export async function remoteUpload(env: RemoteToolEnv, deps: UploadDeps, args: UploadArgs, exec: ToolExec): Promise<UploadValue> {
+async function remoteUpload(env: RemoteToolEnv, deps: UploadDeps, args: UploadArgs, exec: ToolExec): Promise<UploadValue> {
   const sessionId = exec.agent?.session.id ?? 'no-session'
   const started = Date.now()
   const describe = `${quoted(args.attachment_id)} → ${quoted(args.target_path)}`
@@ -186,7 +186,7 @@ async function upload(env: RemoteToolEnv, deps: UploadDeps, args: UploadArgs, ex
   return { path: result.path, relative, bytes: opened.bytes, sha256: opened.digest(), kind: opened.kind, operation: result.operation }
 }
 
-export function renderUpload(value: UploadValue): string {
+function renderUpload(value: UploadValue): string {
   return `uploaded ${value.bytes} bytes (${value.kind} ${value.sha256}) → ${value.path} (${value.operation})`
 }
 

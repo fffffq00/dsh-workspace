@@ -33,7 +33,7 @@ const MAX_CONSECUTIVE_ERRORS = 10
 
 // ------------------------------------------------------------ 宿主的 job 契约（结构化最小集）
 
-export type JobChannelLike = 'stdout' | 'stderr' | 'log'
+type JobChannelLike = 'stdout' | 'stderr' | 'log'
 
 export interface JobHandleLike {
   readonly id: string
@@ -41,13 +41,13 @@ export interface JobHandleLike {
   updateProgress(line: string): void
 }
 
-export interface JobOutcomeLike {
+interface JobOutcomeLike {
   status: 'completed' | 'killed' | 'failed'
   detail?: string
   result?: string
 }
 
-export interface JobHooksLike {
+interface JobHooksLike {
   cancel(reason?: string): void
   done: Promise<JobOutcomeLike>
 }
@@ -68,7 +68,7 @@ export interface JobRegistryLike {
 // ------------------------------------------------------------ 远端路径
 
 /** 一个后台任务在远端的三个文件。 */
-export interface JobPaths {
+interface JobPaths {
   log: string
   pid: string
   exit: string
@@ -180,7 +180,7 @@ export function parsePoll(stdout: string): { alive: boolean; total: number; delt
 
 // ------------------------------------------------------------ 启动一个后台任务
 
-export interface RemoteJobOptions {
+interface RemoteJobOptions {
   backend: AgentBackend
   /** 远端工作目录（POSIX 绝对路径）。 */
   cwd: string
@@ -200,7 +200,7 @@ export interface RemoteJobOptions {
  * 16KB 够放一段完整 traceback，又不至于把上下文撑爆；完整日志仍可用 job_output
  * 或直接 read 远端日志文件查看。
  */
-export const JOB_OUTPUT_LIMIT_BYTES = 16 * 1024
+const JOB_OUTPUT_LIMIT_BYTES = 16 * 1024
 
 /**
  * 注册一个远程后台任务，返回 registry 分配的 jobId。

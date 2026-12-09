@@ -8,19 +8,19 @@
  * 抽成纯函数 + 小状态机后可以用假计时器逐条测试，组件只负责把事件转发进来。
  */
 
-export interface Rect {
+interface Rect {
   left: number
   top: number
   right: number
   bottom: number
 }
 
-export interface Size {
+interface Size {
   width: number
   height: number
 }
 
-export interface Placement {
+interface Placement {
   left: number
   top: number
   side: 'left' | 'bottom' | 'top' | 'right'

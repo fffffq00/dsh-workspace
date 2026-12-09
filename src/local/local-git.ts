@@ -12,7 +12,7 @@ import { GIT_GLOBAL_ARGS, GitRepo, type GitRunner, type RunOpts } from '../git/r
 import { isInside } from './local-fs.js'
 
 /** 执行一次 git，截取 stdout（超过上限即终止进程）。git 不存在时返回 code 127 与说明。 */
-export function spawnGit(cwd: string, argv: string[], options: RunOpts = {}): Promise<ExecResult> {
+function spawnGit(cwd: string, argv: string[], options: RunOpts = {}): Promise<ExecResult> {
   const maxBytes = options.maxBytes ?? 8 * 1024 * 1024
   return new Promise((resolve) => {
     const env: NodeJS.ProcessEnv = {
@@ -85,7 +85,7 @@ export function spawnGit(cwd: string, argv: string[], options: RunOpts = {}): Pr
   })
 }
 
-export function localGitRunner(root: string): GitRunner {
+function localGitRunner(root: string): GitRunner {
   const win = process.platform === 'win32'
   return {
     noGitMessage: '本机未检测到 git（请安装 Git 并确保 git 在 PATH 中）。',

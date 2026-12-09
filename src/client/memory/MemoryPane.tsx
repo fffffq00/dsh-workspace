@@ -14,7 +14,7 @@ import { CandidateList, EmptyState, EntryList, IconChat, IconFolder, IconGlobe, 
 import { refreshMemoryTab } from './register.js'
 import type { MemoryCandidate, MemoryEntry, MemoryOutputs, MemoryOverview, MemoryScope, MemorySettings, SearchHit, TrashItem } from '../../wire/memory.js'
 
-export interface MemoryPaneProps {
+interface MemoryPaneProps {
   t: Translate
   call: WorkspaceApi['call']
   notify(message: string): void

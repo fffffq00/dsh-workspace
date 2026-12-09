@@ -66,7 +66,7 @@ export interface RemoteServerStatusView {
 export type RemoteServerAction = 'ensure' | 'restart' | 'logs' | 'sync-plugins' | 'disconnect'
 
 /** 一次插件同步的结果（前端展示「成功 / 失败 / 跳过」明细）。 */
-export interface WirePluginSyncReport {
+interface WirePluginSyncReport {
   installed: string[]
   failed: Array<{ name: string; reason: string }>
   skipped: string[]

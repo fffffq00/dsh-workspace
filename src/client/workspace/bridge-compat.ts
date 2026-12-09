@@ -16,7 +16,7 @@
  */
 
 /** dsh-bridge 移动端抽屉的开合类（它自己的容器样式都挂在这上面）。 */
-export const BRIDGE_DRAWER_CLASS = 'dsh-drawer-open'
+const BRIDGE_DRAWER_CLASS = 'dsh-drawer-open'
 
 /** 收起 dsh-bridge 的移动端抽屉容器；没装它时是空操作。 */
 export function closeBridgeDrawer(): void {
@@ -98,7 +98,7 @@ export function holdSlotHead(slots: SlotsPeek, slot: string, register: () => () 
 }
 
 /** 与 dsh-bridge 的判定保持一致：它会拦截的按钮，我们才去「中和」。 */
-export function isAddWorkspaceButton(btn: Element): boolean {
+function isAddWorkspaceButton(btn: Element): boolean {
   const label = (btn.getAttribute('aria-label') || (btn as HTMLElement).innerText || btn.getAttribute('title') || '').trim()
   return (
     label === '新建工作区' ||

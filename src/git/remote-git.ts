@@ -39,7 +39,7 @@ import {
 export type { GitBranch, GitChangedFile, GitCommit, GitStatus, GitTreeEntry }
 
 /** diff 两侧内容的单边上限：超过就只提示「文件过大」，不把几十 MB 塞进浏览器。 */
-export const DIFF_SIDE_MAX = 2 * 1024 * 1024
+const DIFF_SIDE_MAX = 2 * 1024 * 1024
 
 export interface DiffSides {
   original: string
@@ -108,7 +108,7 @@ export type DiffTarget =
 export class GitError extends Error {}
 
 /** 仓库内相对路径校验。 */
-export function checkRepoPath(p: string): string {
+function checkRepoPath(p: string): string {
   const normalized = p.replace(/\\/g, '/')
   if (normalized === '' || normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized) || normalized.includes('\0') || normalized.split('/').includes('..')) {
     throw new GitError(`非法路径：${p}`)
@@ -116,7 +116,7 @@ export function checkRepoPath(p: string): string {
   return normalized
 }
 
-export function checkHash(h: string): string {
+function checkHash(h: string): string {
   if (!/^[0-9a-f]{7,64}$/.test(h)) throw new GitError(`非法提交号：${h}`)
   return h
 }

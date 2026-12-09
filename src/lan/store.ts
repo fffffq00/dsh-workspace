@@ -21,7 +21,7 @@ export interface StoredDevice extends LanDevice {
   tokenHash: string
 }
 
-export interface LanData {
+interface LanData {
   config: LanConfig
   fixedHash?: string
   devices: StoredDevice[]
@@ -34,7 +34,7 @@ export interface RandomSecret {
 }
 
 /** 规范化配置：文件被手改坏或字段缺失时逐项退回默认值，不让整个功能起不来。 */
-export function normalizeConfig(raw: unknown): LanConfig {
+function normalizeConfig(raw: unknown): LanConfig {
   const v = (typeof raw === 'object' && raw !== null ? raw : {}) as Partial<Record<keyof LanConfig, unknown>>
   const d = LAN_DEFAULT_CONFIG
   const int = (x: unknown, min: number, max: number, fallback: number): number =>

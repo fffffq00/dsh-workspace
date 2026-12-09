@@ -35,7 +35,7 @@ import {
 import { htmlSandboxByDefault, htmlUnlockKey, isHtmlUnlocked, setHtmlUnlocked } from './prefs.js'
 import type { FileIO } from './io.js'
 
-export interface HtmlPreviewProps {
+interface HtmlPreviewProps {
   t: Translate
   io: FileIO
   /** 页面源码（srcdoc 内联模式用）；网页版走预览路由时不需要。 */

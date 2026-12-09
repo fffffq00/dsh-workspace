@@ -12,7 +12,7 @@
  * 节点数是几十到几百的量级，O(V+E) 加一次排序足够。
  */
 
-export interface DagOptions {
+interface DagOptions {
   nodeWidth: number
   nodeHeight: number
   gapX: number
@@ -20,9 +20,9 @@ export interface DagOptions {
   padding: number
 }
 
-export const DEFAULT_DAG_OPTIONS: DagOptions = { nodeWidth: 168, nodeHeight: 44, gapX: 16, gapY: 36, padding: 12 }
+const DEFAULT_DAG_OPTIONS: DagOptions = { nodeWidth: 168, nodeHeight: 44, gapX: 16, gapY: 36, padding: 12 }
 
-export interface DagNodePos {
+interface DagNodePos {
   x: number
   y: number
   layer: number
@@ -30,7 +30,7 @@ export interface DagNodePos {
   order: number
 }
 
-export interface DagLayout {
+interface DagLayout {
   nodes: Record<string, DagNodePos>
   /** 保留下来的边（去掉回边、自环、悬空边）。 */
   edges: Array<{ from: string; to: string }>

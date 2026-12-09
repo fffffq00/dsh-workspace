@@ -25,7 +25,7 @@ export interface SessionInfo {
   exists: boolean | null
 }
 
-export interface MemoryServiceDeps {
+interface MemoryServiceDeps {
   store: MemoryStore
   scope: ScopeResolver
   /** 会话标题与是否存在（孤儿清理、界面展示）。 */
@@ -48,7 +48,7 @@ function titleOf(ws: RegisteredWorkspace): string {
 }
 
 /** 关键词搜索：空白分词，全部命中才算（忽略大小写）。 */
-export function matchesQuery(text: string, query: string): boolean {
+function matchesQuery(text: string, query: string): boolean {
   const words = query.toLowerCase().split(/\s+/).filter((w) => w !== '')
   if (words.length === 0) return false
   const hay = text.toLowerCase()

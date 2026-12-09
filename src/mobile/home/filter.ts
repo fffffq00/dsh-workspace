@@ -9,9 +9,9 @@ import type { SessionMeta } from '../data/sessions.js'
 /** chip「全部」。 */
 export const ALL = '*'
 /** 分组视图里没有工作区归属的会话。 */
-export const NO_WORKSPACE = ''
+const NO_WORKSPACE = ''
 
-export interface Chip {
+interface Chip {
   id: string
   label: string
 }

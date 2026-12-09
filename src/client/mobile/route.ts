@@ -9,7 +9,7 @@
  */
 import { desktopCookieString, hasDesktopCookie } from '../../wire/mobile.js'
 
-export type Route = { level: 'home' } | { level: 'sessions'; workspaceId: string } | { level: 'session'; sessionId: string }
+type Route = { level: 'home' } | { level: 'sessions'; workspaceId: string } | { level: 'session'; sessionId: string }
 
 export function parseRoute(hash: string): Route {
   const m = /^#\/(w|s)\/(.+)$/.exec(hash)
@@ -29,7 +29,7 @@ export const H5_MAX_WIDTH = 768
 /** 用户选择「桌面版」的偏好（按设备记在浏览器里）。 */
 const DESKTOP_PREF = 'dshws.h5.desktop'
 
-export interface ShellState {
+interface ShellState {
   /** 是否经局域网代理访问（whoami 结论）。 */
   proxied: boolean
   narrow: boolean

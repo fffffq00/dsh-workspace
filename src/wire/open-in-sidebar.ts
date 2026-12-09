@@ -30,7 +30,7 @@ export interface OpenValue {
 }
 
 /** 结果文本中 JSON 行的前缀标记。 */
-export const OPEN_RESULT_MARKER = 'dsh-workspace:open '
+const OPEN_RESULT_MARKER = 'dsh-workspace:open '
 
 const KINDS: readonly string[] = ['file', 'folder', 'url']
 
@@ -62,7 +62,7 @@ export function parseOpenResult(text: string): OpenValue | undefined {
 }
 
 /** 是否 Windows 盘符前缀（C:\ / C:/）：它是路径，不是 URL 协议。 */
-export function isWindowsDrivePrefix(raw: string): boolean {
+function isWindowsDrivePrefix(raw: string): boolean {
   return /^[a-zA-Z]:[\\/]/.test(raw)
 }
 

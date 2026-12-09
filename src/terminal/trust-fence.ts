@@ -30,7 +30,7 @@ function parseAuthority(authority: string): URL | undefined {
 }
 
 /** 主机名是否指向本机回环。 */
-export function isLoopbackHostname(hostname: string): boolean {
+function isLoopbackHostname(hostname: string): boolean {
   if (hostname === 'localhost' || hostname === '[::1]') return true
   const parts = hostname.split('.')
   return (

@@ -17,9 +17,9 @@ import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { UploadError } from './upload-path.js'
 
-export const ATTACHMENT_ID_PATTERN = /^sha256:[a-f0-9]{64}$/
+const ATTACHMENT_ID_PATTERN = /^sha256:[a-f0-9]{64}$/
 
-export interface ImageRef {
+interface ImageRef {
   attachmentId: string
   mediaType: string
   bytes: number
@@ -34,7 +34,7 @@ export interface FileRef {
   bytes: number
 }
 
-export type SessionAttachment = { kind: 'image'; ref: ImageRef } | { kind: 'file'; ref: FileRef }
+type SessionAttachment = { kind: 'image'; ref: ImageRef } | { kind: 'file'; ref: FileRef }
 
 /** 宿主 attachments 服务中本工具用到的部分。 */
 export interface AttachmentService {
@@ -85,7 +85,7 @@ function collectBlocks(content: unknown, out: SessionAttachment[]): void {
 }
 
 /** 结果里带 meta.images（snake_case）的生图工具（dsh-imagegen）。其他工具的 meta 不认，避免被伪造的引用扩大授权范围。 */
-export const IMAGEGEN_TOOLS: ReadonlySet<string> = new Set(['generate_image', 'edit_image', 'get_image_generation_task'])
+const IMAGEGEN_TOOLS: ReadonlySet<string> = new Set(['generate_image', 'edit_image', 'get_image_generation_task'])
 
 /** tool/result 对应的调用 id（宿主两种写法：message.source.callId / message.toolCallId）。 */
 function resultCallId(message: Rec | undefined): string | undefined {
@@ -179,7 +179,7 @@ export function sessionEventsOf(session: unknown): readonly unknown[] | undefine
   return Array.isArray(session.events) ? session.events : undefined
 }
 
-export interface OpenedAttachment {
+interface OpenedAttachment {
   kind: 'image' | 'file'
   /** 声明的字节数（写入后按此核对）。 */
   bytes: number

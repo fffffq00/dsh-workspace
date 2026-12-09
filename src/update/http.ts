@@ -22,7 +22,7 @@ import type { Updater } from './updater.js'
 
 export { UPDATE_HTTP_PREFIX }
 
-export interface UpdateHttpDeps {
+interface UpdateHttpDeps {
   updater: Updater
   dir: string
   log: ConnectionLog

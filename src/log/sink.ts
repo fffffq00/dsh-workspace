@@ -14,7 +14,7 @@ import path from 'node:path'
 import type { ConnectionLogEntry } from '../types.js'
 import type { ConnectionLogSink } from './connection-log.js'
 
-export interface FileSinkOptions {
+interface FileSinkOptions {
   /** 日志目录（默认 ~/.dsh/workspaces/logs）。 */
   dir: string
   /** 保留天数（默认 7，最小 1）。 */
@@ -27,7 +27,7 @@ export interface FileSinkOptions {
 export const DEFAULT_LOG_RETENTION_DAYS = 7
 
 /** 把 ISO 时间转成**本地** `YYYY-MM-DD HH:mm:ss`（日志给人看，必须是本地时间）。 */
-export function localStamp(iso: string): string {
+function localStamp(iso: string): string {
   const at = new Date(iso)
   if (Number.isNaN(at.getTime())) return iso.replace('T', ' ').slice(0, 19)
   const pad = (n: number): string => String(n).padStart(2, '0')

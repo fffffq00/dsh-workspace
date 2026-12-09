@@ -37,9 +37,9 @@ import { folderAction } from './folder-redirect.js'
 // ------------------------------------------------------------------ 去重
 
 /** 工具卡片看到的调用状态。 */
-export type CallState = 'running' | 'ok' | 'error' | 'stopped'
+type CallState = 'running' | 'ok' | 'error' | 'stopped'
 
-export interface CallDedupe {
+interface CallDedupe {
   /** 报告一次状态；返回 true = 这一次应当执行打开。 */
   observe(callId: string, state: CallState): boolean
 }
@@ -109,7 +109,7 @@ const sharedDedupe = createCallDedupe()
 
 // ------------------------------------------------------------------ 打开器
 
-export type OpenFileMode = 'preview' | 'edit'
+type OpenFileMode = 'preview' | 'edit'
 export type WorkspaceTabKind = 'files' | 'git' | 'ssh' | 'tasks' | 'sidechat'
 
 export interface OpenFileOptions {
@@ -127,7 +127,7 @@ export interface DshWorkspaceService {
   reveal(path: string, options?: { sessionId?: string }): boolean
 }
 
-export interface SidebarOpener extends DshWorkspaceService {
+interface SidebarOpener extends DshWorkspaceService {
   openUrl(url: string): boolean
   /** 执行一次 open_in_sidebar 的结果。 */
   openResult(value: OpenValue): boolean
@@ -334,7 +334,7 @@ interface ToolBlockLike {
   error?: { name?: string; code?: string }
 }
 
-export interface OpenToolRowProps {
+interface OpenToolRowProps {
   callId?: string
   toolName?: string
   phase?: 'preparing' | 'start' | 'result'
@@ -384,7 +384,7 @@ function OpenGlyph() {
 }
 
 /** open_in_sidebar（及被遮蔽的 sidebar_open）的工具卡片：自动打开 + 简洁卡片 +「再次打开」。 */
-export function OpenToolRow(props: OpenToolRowProps) {
+function OpenToolRow(props: OpenToolRowProps) {
   const { t, block } = props
   const callId = props.callId ?? block.callId ?? ''
   const state = rowStateOf(props.phase, block)

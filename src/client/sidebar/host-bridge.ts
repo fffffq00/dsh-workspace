@@ -37,7 +37,7 @@ function get<T>(name: string): T | undefined {
  * DSH 的 @ 文件引用写法（与宿主 dsh-file-reference 的 formatFileMention 一致）：
  * 无空白 = @path；有空白 = @"path"；含引号或控制字符无法表示，返回 undefined。目录以 / 结尾。
  */
-export function fileMention(path: string, isDir: boolean): string | undefined {
+function fileMention(path: string, isDir: boolean): string | undefined {
   const p = path.replace(/\/+$/, '')
   if (p === '' || /[\u0000-\u001f\u007f-\u009f"]/u.test(p)) return undefined
   const body = isDir ? `${p === '.' ? '.' : p}/` : p

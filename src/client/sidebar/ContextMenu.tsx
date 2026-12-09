@@ -305,7 +305,7 @@ export async function copyText(text: string): Promise<void> {
 }
 
 /** 远程文件剪贴板（「复制」后在任意远程文件树里「粘贴」）。只在同一台主机内粘贴。 */
-export interface RemoteClip {
+interface RemoteClip {
   hostId: string
   path: string
   isDir: boolean

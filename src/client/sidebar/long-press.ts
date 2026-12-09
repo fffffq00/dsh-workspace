@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import type { HoverTimers } from './commit-popover.js'
 
-export interface LongPress {
+interface LongPress {
   /** 按下：开始计时。 */
   down(x: number, y: number): void
   /** 移动：离按下点超过 tolerance 即取消（手指是在滑动 / 准备滚动）。 */
@@ -75,7 +75,7 @@ export function createLongPress(onLongPress: () => void, opt: { delay?: number; 
 }
 
 /** 绑到列表行上的事件处理（React 合成事件）。 */
-export interface LongPressHandlers {
+interface LongPressHandlers {
   onPointerDown(e: ReactPointerEvent<HTMLElement>): void
   onPointerMove(e: ReactPointerEvent<HTMLElement>): void
   onPointerUp(): void
@@ -85,7 +85,7 @@ export interface LongPressHandlers {
 }
 
 /** 按住期间写在行上的属性：样式里据此关掉文字选中（见 styles.ts 的 .dshws-git-commit-row[data-pressing]）。 */
-export const PRESSING_ATTR = 'data-pressing'
+const PRESSING_ATTR = 'data-pressing'
 
 /**
  * 列表用长按 hook：整张列表共用一个状态机（同一时间只会按住一行），bind(key) 给某一行生成处理函数。

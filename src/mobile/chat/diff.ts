@@ -5,7 +5,7 @@
  * @FilePath: /dsh-workspace/src/mobile/chat/diff.ts
  */
 
-export interface DiffLine {
+interface DiffLine {
   kind: ' ' | '-' | '+'
   text: string
 }

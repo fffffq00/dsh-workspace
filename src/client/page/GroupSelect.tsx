@@ -11,7 +11,7 @@ import type { Translate } from '../context.js'
 import { IconChevronDown } from '../icons.js'
 import { IconFolder, IconPlus } from '../sidebar/ui.js'
 
-export interface GroupSelectProps {
+interface GroupSelectProps {
   t: Translate
   value: string
   /** 可选分组路径（已排序）。 */

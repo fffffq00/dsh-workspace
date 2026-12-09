@@ -79,7 +79,7 @@ interface UiWorkspace {
   pickDirectory?(): Promise<string | null>
 }
 
-export interface AddWorkspaceFlowProps {
+interface AddWorkspaceFlowProps {
   // 宿主 ownerProps
   open: boolean
   busy?: boolean
@@ -148,7 +148,7 @@ interface HostNode {
   total: number
 }
 
-export function buildHostTree(hosts: HostView[]): HostNode {
+function buildHostTree(hosts: HostView[]): HostNode {
   const root: HostNode = { path: '', name: '', hosts: [], children: [], total: 0 }
   const index = new Map<string, HostNode>([['', root]])
   const ensure = (p: string): HostNode => {

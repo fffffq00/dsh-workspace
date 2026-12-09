@@ -20,7 +20,7 @@ export interface SessionEventLike {
 }
 
 /** subagents.listDescendants 的一行（宿主 SubagentRuntime 的结构镜像；diagnostic 行是读不出的坏子会话）。 */
-export interface DescendantEntry {
+interface DescendantEntry {
   kind: 'child' | 'diagnostic'
   id: string
   parentId: string
@@ -31,7 +31,7 @@ export interface DescendantEntry {
 }
 
 /** agentTeams 服务里本插件用到的写操作（实验层 dsh-experimental-agent-team）。 */
-export interface AgentTeamsFace {
+interface AgentTeamsFace {
   tryMembership(agent: unknown): unknown
   createTask(agent: unknown, request: Record<string, unknown>): Promise<unknown>
   updateTask(agent: unknown, request: Record<string, unknown>): Promise<unknown>

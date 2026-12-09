@@ -99,7 +99,7 @@ export function startDownload(hostId: string, remotePath: string): void {
 }
 
 /** 按同源相对地址触发下载（规则同 startDownload）。 */
-export function startUrlDownload(url: string, name: string): void {
+function startUrlDownload(url: string, name: string): void {
   if (isCustomSchemePage()) {
     void fetchDownload(url, name)
     return

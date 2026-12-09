@@ -56,7 +56,7 @@ function enabledSorted(entries: readonly MemoryEntry[]): MemoryEntry[] {
   return entries.filter((e) => e.enabled).sort(compareEntries)
 }
 
-export interface LongTermInput {
+interface LongTermInput {
   global: readonly MemoryEntry[]
   project?: { title: string; entries: readonly MemoryEntry[] }
   branch?: string

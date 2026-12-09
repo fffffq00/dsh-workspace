@@ -16,7 +16,7 @@ import { Field } from './fields.js'
 import { GroupSelect, normalizePath } from './GroupSelect.js'
 import { messageOf } from './useWorkspace.js'
 
-export interface GroupFormProps {
+interface GroupFormProps {
   t: Translate
   open: boolean
   group: GroupView | undefined

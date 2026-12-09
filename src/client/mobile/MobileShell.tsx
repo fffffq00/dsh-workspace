@@ -15,7 +15,7 @@ import { LAN_PROXY_PREFIX } from '../../wire/lan.js'
 import { sessionTitle, summarize, workspaceName, workspaceOf, type MobileHost, type SessionRow, type Store, type WorkspaceSummary } from './host.js'
 import type { Direction, ShellStore } from './route.js'
 
-export interface MobileShellProps {
+interface MobileShellProps {
   t: Translate
   api: WorkspaceApi
   store: ShellStore
@@ -25,7 +25,7 @@ export interface MobileShellProps {
 const NOOP_STORE: Store<undefined> = { getSnapshot: () => undefined, subscribe: () => () => undefined }
 
 /** 订阅宿主 store；服务还没就绪时返回 undefined，并每秒重试一次直到拿到。 */
-export function useHostStore<T>(pick: () => Store<T> | undefined): T | undefined {
+function useHostStore<T>(pick: () => Store<T> | undefined): T | undefined {
   const [, force] = useState(0)
   const source = pick()
   useEffect(() => {
@@ -40,7 +40,7 @@ export function useHostStore<T>(pick: () => Store<T> | undefined): T | undefined
   return useSyncExternalStore(subscribe, getSnapshot)
 }
 
-export function useShell(store: ShellStore) {
+function useShell(store: ShellStore) {
   return useSyncExternalStore(store.subscribe, store.getSnapshot)
 }
 

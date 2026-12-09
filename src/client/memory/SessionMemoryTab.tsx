@@ -19,7 +19,7 @@ import type { MemoryScope, SessionMemoryView } from '../../wire/memory.js'
 
 const POLL_MS = 5000
 
-export interface SessionMemoryTabProps {
+interface SessionMemoryTabProps {
   t: Translate
   api: WorkspaceApi
   sessionId: string

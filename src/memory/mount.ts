@@ -28,7 +28,7 @@ interface PromptFace {
   getSectionOrder(name: string): number
 }
 
-export const MEMORY_SECTION_NAME = 'dsh-workspace:memory'
+const MEMORY_SECTION_NAME = 'dsh-workspace:memory'
 
 function sessionIdOf(agent: AgentLike | undefined): string | undefined {
   return agent?.session?.id ?? agent?.id

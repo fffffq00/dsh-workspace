@@ -22,7 +22,7 @@ export interface ConnectionLogSink {
   write(entry: ConnectionLogEntry): void
 }
 
-export interface AppendOptions {
+interface AppendOptions {
   /** 这一步耗时（毫秒）。 */
   durationMs?: number
   /** 同一次操作的关联 id（前端据此把多行归成一组）。 */

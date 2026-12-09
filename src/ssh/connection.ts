@@ -32,7 +32,7 @@ interface Ssh2Client {
   ): void
 }
 
-export interface ConnectOptions {
+interface ConnectOptions {
   /** 连接超时（毫秒）。 */
   timeoutMs?: number
   /** keepalive 间隔，0 表示关闭。 */

@@ -14,7 +14,7 @@ const KEY = 'dshws.update.awaitingRestart'
 /** 标记有效期：超过就视为过期（例如安装中途关掉了 DSH），不再自动跳转。 */
 const TTL_MS = 30 * 60_000
 
-export interface AwaitingRestart {
+interface AwaitingRestart {
   version: string
   at: number
 }

@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 
-export type EditorPref = 'minimap' | 'diffCollapse'
+type EditorPref = 'minimap' | 'diffCollapse'
 
 /** 存储键与默认值：两项默认都开启。 */
 const PREFS: Record<EditorPref, { key: string; fallback: boolean }> = {

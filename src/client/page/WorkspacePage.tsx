@@ -39,7 +39,7 @@ const INITIAL_ROWS = 32
 
 type Section = 'hosts' | 'files' | 'terminals' | 'logs' | 'memory' | 'plugins' | 'sidebar' | 'lan' | 'remote' | 'settings'
 
-export interface WorkspacePageProps {
+interface WorkspacePageProps {
   t: Translate
   api: WorkspaceApi
   backToConversation: () => void

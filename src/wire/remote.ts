@@ -20,7 +20,7 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 
 /** 本插件的错误码与各自的 details 形状。 */
-export interface RemoteErrorDetailsMap {
+interface RemoteErrorDetailsMap {
   /** 保险箱已锁定：浏览器应弹出解锁框。 */
   'dsh-workspace/vault-locked': {}
   /** 尚未设置主密码：浏览器应引导去设置。 */
@@ -45,7 +45,7 @@ export interface RemoteErrorDetailsMap {
   'dsh-workspace/failed': {}
 }
 
-export type RemoteErrorCode = keyof RemoteErrorDetailsMap
+type RemoteErrorCode = keyof RemoteErrorDetailsMap
 
 /**
  * 远程调用失败。网关把它原样编码为 `{ code, message, details }` 发给浏览器；

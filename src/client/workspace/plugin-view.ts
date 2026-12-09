@@ -12,7 +12,7 @@ import type { RemoteHostPluginRow, RemotePluginGroup, RemotePluginsView } from '
 import { UNKNOWN_PLUGIN } from '../../wire/remote-server.js'
 
 /** 某一行在界面上的状态文案键。 */
-export type RowState = 'enabled' | 'disabled' | 'pending'
+type RowState = 'enabled' | 'disabled' | 'pending'
 
 /** 一行插件的展示状态：远端已启用 / 远端已禁用 / 本地自动同步但远端还没装。 */
 export function rowState(row: RemoteHostPluginRow): RowState {
@@ -59,7 +59,7 @@ export function toolCount(view: RemotePluginsView | undefined): number {
 }
 
 /** 「插件」页左侧的一台远程主机。 */
-export interface HostEntry {
+interface HostEntry {
   hostKey: string
   /** 该主机下挂的 Server 模式工作区数。 */
   workspaces: number

@@ -51,7 +51,7 @@ function stageLabel(t: Translate, stage: WireServerStage | undefined): string {
   return t(`rs.stage.${stage}`)
 }
 
-export interface ServerProgressProps {
+interface ServerProgressProps {
   t: Translate
   status: ProgressLike
   /** 紧凑模式（卡片内联）。 */
@@ -119,7 +119,7 @@ export function ServerProgress(props: ServerProgressProps) {
   )
 }
 
-export interface ServerBannerProps {
+interface ServerBannerProps {
   t: Translate
   /** 需要展示的主机状态（取第一个进行中 / 出错的）。 */
   statuses: readonly (ProgressLike & { hostKey: string })[]

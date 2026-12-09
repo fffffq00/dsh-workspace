@@ -29,7 +29,7 @@ import { fileNameProblem, useDialogs } from './dialogs.js'
 import { CodeEditor } from '../files/CodeEditor.js'
 import { EmptyState, FileIcon, IconArrowUp, IconDoc, IconFolder, IconSubmodule } from '../sidebar/ui.js'
 
-export interface FilesPaneProps {
+interface FilesPaneProps {
   t: Translate
   model: WorkspaceModel
   hosts: HostView[]

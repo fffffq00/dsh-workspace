@@ -18,7 +18,7 @@ export interface TocItem {
   id: string
 }
 
-export interface FrontMatter {
+interface FrontMatter {
   /** 原文（不含分隔线）。 */
   raw: string
   /** 能按「key: value」逐行解析时的键值对；有嵌套结构时为 undefined，界面改为显示原文。 */
@@ -26,7 +26,7 @@ export interface FrontMatter {
   format: 'yaml' | 'toml'
 }
 
-export interface MarkdownBody {
+interface MarkdownBody {
   html: string
   toc: TocItem[]
   frontMatter?: FrontMatter

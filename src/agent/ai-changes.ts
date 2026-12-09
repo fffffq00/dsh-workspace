@@ -25,13 +25,13 @@ const SHELL_TOOLS = new Set(['bash', 'pwsh', 'shell', 'powershell'])
  */
 const LOCAL_SHELL_TOOLS = new Set(['pwsh', 'powershell', 'cmd'])
 
-export interface FoldOptions {
+interface FoldOptions {
   /** 远程工作区会话：跳过本机 shell 的调用。 */
   remote?: boolean
 }
 
 /** 一次涉及文件的调用（折叠的中间结果）。 */
-export interface AiOp {
+interface AiOp {
   callId: string
   kind: AiOpKind
   /** 模型原样给出的路径（可能是相对路径）。 */

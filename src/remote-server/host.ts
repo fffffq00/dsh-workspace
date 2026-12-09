@@ -69,14 +69,14 @@ import type { RemotePluginsView, RemotePluginGroup, RemoteWorkspaceServerView } 
 import { UNKNOWN_PLUGIN } from '../wire/remote-server.js'
 
 /** hostId 在保险箱里找不到时的错误。 */
-export class UnknownHostError extends Error {
+class UnknownHostError extends Error {
   constructor(hostId: string) {
     super(`主机不存在：${hostId}`)
     this.name = 'UnknownHostError'
   }
 }
 
-export interface RemoteServerHostOptions {
+interface RemoteServerHostOptions {
   /** 插件配置里的默认代理（工作区未填时用）。 */
   defaultProxy?: string
   /** 测试注入。 */

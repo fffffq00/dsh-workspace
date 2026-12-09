@@ -28,7 +28,7 @@ export const SELF_PACKAGE = '@yh4922/dsh-workspace'
 /** 要同步的小配置文件（相对 profile 目录）。大文件与缓存目录不同步。 */
 const SYNC_FILES = ['cordis.patch.yml', 'cordis.yml', 'hub-settings.json']
 
-export interface PluginSyncOptions {
+interface PluginSyncOptions {
   /** profile 目录；默认 ~/.dsh/profiles/web。 */
   profileDir?: string
   /** 额外排除的包名。 */
@@ -45,7 +45,7 @@ export interface PluginSyncOptions {
   only?: readonly string[]
 }
 
-export function webProfileDir(): string {
+function webProfileDir(): string {
   return path.join(dshHome(), 'profiles', 'web')
 }
 
@@ -94,7 +94,7 @@ export function readWebProfile(profileDir = webProfileDir()): ProfilePackage | u
  * 判定本地路径看的是「盘符 / 反斜杠 / 绝对路径 / 相对路径」这些特征，避免把
  * `file:vendor/x.tgz` 这种恰好能带过去的相对路径误杀（它在远端 profile 里同样相对存在）。
  */
-export function isLocalSpec(spec: string | undefined): boolean {
+function isLocalSpec(spec: string | undefined): boolean {
   if (spec === undefined) return false
   const match = /^(link|file|portal):(.+)$/.exec(spec.trim())
   if (match === null) return false
@@ -153,7 +153,7 @@ export function collectPluginPackages(profile: ProfilePackage | undefined, optio
 }
 
 /** 要同步的配置文件（已过滤 Windows 路径）。读不到 / 不是 JSON / YAML 文本就跳过。 */
-export function collectProfileFiles(profileDir = webProfileDir()): Array<{ path: string; content: string }> {
+function collectProfileFiles(profileDir = webProfileDir()): Array<{ path: string; content: string }> {
   const out: Array<{ path: string; content: string }> = []
   for (const name of SYNC_FILES) {
     const file = path.join(profileDir, name)
@@ -237,7 +237,7 @@ export function parseRemoteProfile(text: string): RemoteProfileState {
  * - 纯版本号 / 版本范围（`^1.2.3`、`~1.2`、`1.2.3`、`*`、`latest`）→ 看远端 spec
  *   是否**满足**目标范围（远端可能被 pnpm 归一成具体版本号 `1.2.3`）。
  */
-export function specEquivalent(remoteSpec: string | undefined, targetSpec: string | undefined): boolean {
+function specEquivalent(remoteSpec: string | undefined, targetSpec: string | undefined): boolean {
   if (remoteSpec === undefined || targetSpec === undefined) return false
   const remote = remoteSpec.trim()
   const target = targetSpec.trim()
@@ -248,7 +248,7 @@ export function specEquivalent(remoteSpec: string | undefined, targetSpec: strin
 }
 
 /** spec 是否是「纯版本号 / 版本范围」（而非 git / 路径 / 别名协议）。 */
-export function isVersionRange(spec: string): boolean {
+function isVersionRange(spec: string): boolean {
   const trimmed = spec.trim()
   if (trimmed === '') return false
   // 任何协议前缀（`github:`、`git+https:`、`file:`、`link:`、`npm:`、`workspace:`）都不是版本号。
@@ -278,7 +278,7 @@ function parseVersion(spec: string): { op: string; parts: number[] } | undefined
  * 复杂范围（`||`、` - `、多个 `<` 组合）一律返回 false —— 交给「重装一次」兜底，
  * 宁可多跑一次 pnpm 也不能因为解析不全而漏装。
  */
-export function satisfiesRange(version: string, range: string): boolean {
+function satisfiesRange(version: string, range: string): boolean {
   const trimmedRange = range.trim()
   if (trimmedRange === '' || trimmedRange === '*' || trimmedRange === 'latest' || trimmedRange === 'x') return true
   if (/[|]/.test(trimmedRange) || /\s-\s/.test(trimmedRange)) return false
@@ -320,7 +320,7 @@ function compareParts(a: readonly number[], b: readonly number[]): number {
 }
 
 /** 一个待安装的插件在增量同步里的分类。 */
-export interface PluginDiff {
+interface PluginDiff {
   /** 远端没有 / 版本不一致，需要执行 `dsh plugin add`。 */
   missing: PluginInstallSpec[]
   /** 远端已有且等价，跳过（省掉一次 pnpm 解析）。 */

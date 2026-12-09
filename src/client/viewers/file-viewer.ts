@@ -9,7 +9,7 @@
  */
 import { loadViewerEntry, viewerAssetsUrl } from './lazy-load.js'
 
-export interface FileViewerInput {
+interface FileViewerInput {
   /** 文件内容（与 url 二选一）。 */
   file?: File
   /** 同源地址（可 Range）。 */
@@ -19,7 +19,7 @@ export interface FileViewerInput {
   locale?: string
 }
 
-export interface FileViewerHandle {
+interface FileViewerHandle {
   /** 查看器挂载完成（资源加载失败时 reject）。 */
   ready: Promise<void>
   destroy(): void

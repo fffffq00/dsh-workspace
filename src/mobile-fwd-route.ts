@@ -108,7 +108,7 @@ export function forwardResponseHeaders(headers: IncomingHttpHeaders, port: numbe
   return out
 }
 
-export interface ForwardDeps {
+interface ForwardDeps {
   trustedHosts(): readonly string[]
   /** 禁止转发的端口（DSH Web 端口、反代端口），每次请求现取。 */
   deniedPorts(): readonly number[]

@@ -42,14 +42,14 @@ export const index = new RemoteIndex(async () => (await api.call('remoteWorkspac
 let booted = false
 
 /** 注入复用组件的样式、取回侧边栏偏好（查看器的文件关联 / 大文件阈值）。重复调用无副作用。 */
-export function bootClientEnv(): void {
+function bootClientEnv(): void {
   if (booted) return
   booted = true
   injectStyles()
   void loadSidebarPrefs(api).catch(() => undefined)
 }
 
-export type WorkspaceReady = 'loading' | 'ready'
+type WorkspaceReady = 'loading' | 'ready'
 
 /**
  * 面板挂载前等两件事：远程工作区列表（判断远程 / 本地）与本会话 cwd。

@@ -10,7 +10,7 @@
  */
 
 /** outdated：插件宿主端还是旧版本（新方法在网关上 404），需要完全重启 DSH。 */
-export type BrowseErrorKind = 'unreadable' | 'exists' | 'create-failed' | 'outdated' | 'other'
+type BrowseErrorKind = 'unreadable' | 'exists' | 'create-failed' | 'outdated' | 'other'
 
 export interface BrowseErrorInfo {
   kind: BrowseErrorKind

@@ -99,7 +99,7 @@ export function resolveReadablePath(input: string, platform: NodeJS.Platform = p
 }
 
 /** 读文本（前 maxBytes 字节；带二进制嗅探与 UTF-8 往返检查）。target 必须是已校验的原生路径。 */
-export async function readTextAt(target: string, maxBytes: number): Promise<ReadResult> {
+async function readTextAt(target: string, maxBytes: number): Promise<ReadResult> {
   const s = await stat(target)
   if (!s.isFile()) throw new Error('只能预览普通文件。')
   const limit = Math.min(s.size, maxBytes)
@@ -125,7 +125,7 @@ export async function readTextAt(target: string, maxBytes: number): Promise<Read
 }
 
 /** 读整个文件为 base64；超过 maxBytes 直接拒绝（不静默截断）。 */
-export async function readDataAt(target: string, maxBytes: number): Promise<{ path: string; size: number; mtime: number; base64: string }> {
+async function readDataAt(target: string, maxBytes: number): Promise<{ path: string; size: number; mtime: number; base64: string }> {
   const s = await stat(target)
   if (!s.isFile()) throw new Error('只能读取普通文件。')
   if (s.size > maxBytes) throw new Error(`文件过大（${s.size} 字节，上限 ${maxBytes}）。`)
@@ -133,16 +133,16 @@ export async function readDataAt(target: string, maxBytes: number): Promise<{ pa
 }
 
 /** 字节区间（含两端），供 HTTP Range 使用。 */
-export interface ByteRange {
+interface ByteRange {
   start: number
   end: number
 }
 
 /** 拿到文件大小后决定读取区间（HTTP Range）；返回 undefined 读整个文件。 */
-export type RangePicker = (size: number) => ByteRange | undefined
+type RangePicker = (size: number) => ByteRange | undefined
 
 /** 打开读取流（可选区间）。target 必须是已校验的原生路径。 */
-export async function openReadAt(target: string, pickRange?: RangePicker): Promise<{ stream: Readable; size: number; name: string; range?: ByteRange }> {
+async function openReadAt(target: string, pickRange?: RangePicker): Promise<{ stream: Readable; size: number; name: string; range?: ByteRange }> {
   const s = await stat(target)
   if (!s.isFile()) throw new Error('只能下载普通文件。')
   const range = pickRange?.(s.size)

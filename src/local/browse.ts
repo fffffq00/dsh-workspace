@@ -18,13 +18,13 @@ import { access, mkdir, readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-export interface LocalEntry {
+interface LocalEntry {
   name: string
   path: string
   hidden: boolean
 }
 
-export interface LocalListing {
+interface LocalListing {
   path: string
   home: string
   entries: LocalEntry[]

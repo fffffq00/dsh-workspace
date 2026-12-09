@@ -13,7 +13,7 @@
  *   用 RPC userQuestions/answer {agentId:sessionId,callId,answer:{answers}} 答复（宿主把它作为 user-question-reply 消息注入）。
  */
 
-export interface QuestionOption {
+interface QuestionOption {
   label: string
   description?: string
 }
@@ -34,7 +34,7 @@ export interface Answer {
 }
 
 /** 单题草稿：选中的选项 label、自定义输入、是否跳过。 */
-export interface Draft {
+interface Draft {
   selected: string[]
   custom: string
   skipped: boolean
@@ -198,7 +198,7 @@ export function stepReducer(questions: readonly Question[], state: StepState, ac
   }
 }
 
-export interface ContinuedQuestion {
+interface ContinuedQuestion {
   callId: string
   questions: Question[]
 }

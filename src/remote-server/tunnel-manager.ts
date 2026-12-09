@@ -19,7 +19,7 @@ import type { Duplex } from 'node:stream'
 /** 隧道状态机（与前端状态标识一一对应）。 */
 export type TunnelPhase = 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'error'
 
-export interface TunnelStatus {
+interface TunnelStatus {
   hostKey: string
   hostId: string
   phase: TunnelPhase
@@ -46,7 +46,7 @@ export interface TunnelFactory {
   listen(preferredPort: number, onConnection: (socket: Duplex) => void): Promise<TunnelListener>
 }
 
-export interface TunnelManagerOptions {
+interface TunnelManagerOptions {
   /** 取某主机的 SSH 通道拨号器。 */
   dialerFor(hostId: string): TunnelDialer
   /** 远端端口是否仍然可连（默认用拨号器试连一次）。 */

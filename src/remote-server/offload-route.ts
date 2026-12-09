@@ -87,7 +87,7 @@ export function normalizeRemoteCwd(value: unknown): string | undefined {
  * 只填 `exec.cwd` 对读 `session.header.cwd` 的插件无效，所以三处给同一个值。
  * 其余字段保持最小：插件只用到 cwd 与 signal，凭空造 session 对象反而会引发类型误判。
  */
-export function remoteExec(cwd: unknown, signal: AbortSignal): Record<string, unknown> {
+function remoteExec(cwd: unknown, signal: AbortSignal): Record<string, unknown> {
   const dir = normalizeRemoteCwd(cwd)
   if (dir === undefined) return { signal }
   return {
@@ -153,7 +153,7 @@ export function projectSchema(
   }
 }
 
-export interface OffloadRouteDeps {
+interface OffloadRouteDeps {
   /** 本进程的 offload 令牌（来自环境变量）。 */
   token: string
   /** 取宿主 ToolsService。 */

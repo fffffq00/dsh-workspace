@@ -71,7 +71,7 @@ interface AgentLike {
  */
 const LOCAL_SHELLS = ['pwsh', 'powershell', 'cmd']
 
-export interface AgentToolsDeps {
+interface AgentToolsDeps {
   rt: WorkspaceRuntime
   bindings: BindingStore
   preimages: PreimageStore

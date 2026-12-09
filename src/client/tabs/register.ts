@@ -28,10 +28,10 @@ interface ContextMenusLike {
   }): () => void
 }
 
-export const TAB_MENU_SLOT = 'sidebar.right.tab.menu.item'
-export const TAB_MENU_ID = 'dshws-tab-enhance'
+const TAB_MENU_SLOT = 'sidebar.right.tab.menu.item'
+const TAB_MENU_ID = 'dshws-tab-enhance'
 
-export interface TabEnhanceDeps {
+interface TabEnhanceDeps {
   t: Translate
   index: MenuDeps['index']
   /** 文件管理的 kind；未注册（偏好关闭）时 undefined。 */

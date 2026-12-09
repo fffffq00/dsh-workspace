@@ -28,13 +28,13 @@ import { pathKey, type RemoteBinding } from './bindings.js'
 export const MIRROR_MANIFEST_FILE = '.dsh-workspace.mirror.json'
 
 /** 与宿主加载器默认候选一致：先普通指令文件，再 *.local.md。 */
-export const INSTRUCTION_FILE_CANDIDATES = ['AGENTS.md', 'CLAUDE.md', 'AGENTS.local.md', 'CLAUDE.local.md'] as const
+const INSTRUCTION_FILE_CANDIDATES = ['AGENTS.md', 'CLAUDE.md', 'AGENTS.local.md', 'CLAUDE.local.md'] as const
 
 /** 项目根标记：宿主默认 projectRootMarkers = ['.git']。 */
-export const PROJECT_ROOT_MARKER = '.git'
+const PROJECT_ROOT_MARKER = '.git'
 
 /** 宿主单个指令文件上限（maxSourceBytes 默认 1 MiB），超过的加载器也不会读，镜像了也白费。 */
-export const MAX_MIRROR_BYTES = 1024 * 1024
+const MAX_MIRROR_BYTES = 1024 * 1024
 
 /** 远端读取能力的最小切面：RemoteFs 天然满足，测试可用内存实现替换。 */
 export interface MirrorSource {
@@ -42,7 +42,7 @@ export interface MirrorSource {
   readBytes(hostId: string, file: string, maxBytes: number): Promise<Buffer>
 }
 
-export interface MirrorOptions {
+interface MirrorOptions {
   source: MirrorSource
   /** 错误与跳过原因只写日志，绝不抛给会话。 */
   log?: (hostId: string, message: string) => void
@@ -54,7 +54,7 @@ export interface MirrorOptions {
   now?: () => number
 }
 
-export type MirrorOutcome = 'refreshed' | 'cached' | 'timeout' | 'error' | 'disposed'
+type MirrorOutcome = 'refreshed' | 'cached' | 'timeout' | 'error' | 'disposed'
 
 interface ManifestEntry {
   remoteMtimeMs: number

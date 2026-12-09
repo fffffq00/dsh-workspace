@@ -18,7 +18,7 @@ export interface RegisteredWorkspace {
   title?: string
 }
 
-export interface ScopeHost {
+interface ScopeHost {
   /** 宿主登记的全部工作区；服务未就绪时返回 undefined。 */
   listWorkspaces(): Promise<RegisteredWorkspace[] | undefined>
   /** 会话的工作目录（热会话 / 冷会话都要能取）。 */
@@ -26,7 +26,7 @@ export interface ScopeHost {
   platform?: NodeJS.Platform
 }
 
-export interface SessionScope {
+interface SessionScope {
   sessionId: string
   cwd: string | undefined
   /** null = 不属于任何已登记工作区。 */

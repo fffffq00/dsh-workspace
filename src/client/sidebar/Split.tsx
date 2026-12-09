@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
 /** 左右分栏的最小容器宽度。 */
-export const SPLIT_MIN_WIDTH = 700
+const SPLIT_MIN_WIDTH = 700
 /** 列表最小宽度。 */
 export const LIST_MIN_WIDTH = 240
 /** 右侧内容至少保留的宽度（列表最多拖到「容器宽 − 这个值」）。 */
@@ -61,7 +61,7 @@ function writeStored(key: string | undefined, width: number | null): void {
   }
 }
 
-export interface SplitProps {
+interface SplitProps {
   /** 列表（左侧 / 窄时的主页面）。 */
   list: ReactNode
   /** 内容（右侧 / 窄时覆盖列表）；null 表示没打开任何内容。 */

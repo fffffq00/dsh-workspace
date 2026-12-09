@@ -24,7 +24,7 @@ import type { WorkspaceInstallSource } from './config.js'
 export const REMOTE_STAGE_DIR = '$HOME/.dsh/remote-server-staging'
 
 /** npm pack 的结果。 */
-export interface PackResult {
+interface PackResult {
   /** 本地 tarball 绝对路径。 */
   file: string
   /** 文件名（上传用）。 */
@@ -38,7 +38,7 @@ export interface PackResult {
  * 用 `--pack-destination` 落到临时目录，避免在仓库里留下 .tgz；
  * 优先用 `npm pack --json` 拿到确定的文件名，失败时回退到目录扫描。
  */
-export async function packWorkspace(packageDir: string, outDir: string): Promise<PackResult> {
+async function packWorkspace(packageDir: string, outDir: string): Promise<PackResult> {
   const args = ['pack', '--pack-destination', outDir]
   const result = await runLocal('npm', args, packageDir, 300_000)
   if (result.code !== 0) {
@@ -58,7 +58,7 @@ export async function packWorkspace(packageDir: string, outDir: string): Promise
 }
 
 /** 解析 `npm pack --json` 输出；不是 JSON 时返回 undefined。 */
-export function parsePackJson(stdout: string, outDir: string): PackResult | undefined {
+function parsePackJson(stdout: string, outDir: string): PackResult | undefined {
   const text = stdout.trim()
   if (!text.startsWith('[')) return undefined
   try {
@@ -116,7 +116,7 @@ function runLocal(command: string, args: string[], cwd: string, timeoutMs: numbe
 /** 上传文件到远端（SFTP）。返回远端绝对路径。 */
 export type Uploader = (localFile: string, remoteName: string) => Promise<string>
 
-export interface InstallWorkspaceOptions {
+interface InstallWorkspaceOptions {
   shell: RemoteShell
   /** 安装来源；默认 tarball。 */
   source: WorkspaceInstallSource
@@ -216,7 +216,7 @@ export function pruneBundlesCommand(names: readonly string[]): string {
 }
 
 /** 安装结果。 */
-export interface InstallResult {
+interface InstallResult {
   installed: boolean
   /** 已安装时的说明（供日志）。 */
   detail: string

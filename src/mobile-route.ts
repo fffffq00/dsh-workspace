@@ -36,7 +36,7 @@ const TYPES: Record<string, string> = {
 /** rolldown 产物名形如 name-<hash>.js（见 scripts/build-mobile.mjs），内容变名字就变，可以放心长缓存。 */
 const HASHED = /-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/
 
-export interface MobileFile {
+interface MobileFile {
   file: string
   type: string
   /** 文件名带内容 hash：可 immutable 长缓存。 */

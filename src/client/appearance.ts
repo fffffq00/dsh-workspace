@@ -42,14 +42,14 @@ export function installImeGuard(target: Pick<EventTarget, 'addEventListener' | '
   }
 }
 
-export const CUSTOM_CSS_ATTR = 'data-dshws-custom'
+const CUSTOM_CSS_ATTR = 'data-dshws-custom'
 
 /**
  * 把自定义 CSS 写进 <style data-dshws-custom>（放在 head 末尾，优先级高于本插件与宿主的样式）。
  * 空文本时移除节点。
  * @returns 撤销函数（移除节点）
  */
-export function mountCustomCss(css: string, doc: Document | undefined = typeof document === 'undefined' ? undefined : document): () => void {
+function mountCustomCss(css: string, doc: Document | undefined = typeof document === 'undefined' ? undefined : document): () => void {
   if (doc === undefined || typeof doc.querySelectorAll !== 'function' || typeof doc.createElement !== 'function') return () => undefined
   // HMR 重载后旧实例可能残留：先清掉同标记的节点，保证始终只有一份。
   for (const old of doc.querySelectorAll(`style[${CUSTOM_CSS_ATTR}]`)) old.remove()

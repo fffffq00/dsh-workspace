@@ -9,7 +9,7 @@ declare const __DSHWS_VERSION__: string | undefined
 
 export const VERSION: string = typeof __DSHWS_VERSION__ === 'string' ? __DSHWS_VERSION__ : 'dev'
 
-export const REPO_URL = 'https://github.com/yh4922/dsh-workspace'
+const REPO_URL = 'https://github.com/yh4922/dsh-workspace'
 
 /** 「关于」里的链接：均指向 GitHub 仓库里对应的位置。 */
 export const LINKS = {

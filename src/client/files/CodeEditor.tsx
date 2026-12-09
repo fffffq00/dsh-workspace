@@ -10,7 +10,7 @@ import { isLight, onHostThemeChange, resolveColor } from '../terminal/theme.js'
 import { useEditorPref } from '../editor-prefs.js'
 import { checkMonacoLayout, ensureMonacoCss, languageFor, languageOptions, loadMonaco, type AssetFetcher, type Monaco } from './monaco-loader.js'
 
-export interface CodeEditorProps {
+interface CodeEditorProps {
   t: Translate
   /** 远端路径（用于推断语言与模型标识）。 */
   path: string

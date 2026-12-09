@@ -30,7 +30,7 @@ import { ok, readFileCommand, shQuote, withPath, withProxy, writeFileCommand, ty
 import { pnpmPluginArgs, withRuntime } from './runtime.js'
 
 /** 持久化解压根目录（远端，含 `$HOME`）。 */
-export const LINKED_ROOT = '$HOME/.dsh/linked-plugins'
+const LINKED_ROOT = '$HOME/.dsh/linked-plugins'
 
 /** 本插件在持久目录里的名字（供健康检查与迁移共用）。 */
 export const DEFAULT_LINKED_DIR_NAME = 'yh4922__dsh-workspace'
@@ -298,7 +298,7 @@ export function pinToLinkedCommand(packageName: string): string {
 }
 
 /** 远端 profile 的解析结果（只取本模块关心的字段）。 */
-export interface RemoteProfileSnapshot {
+interface RemoteProfileSnapshot {
   /** dependencies 里的 spec（包名 → spec）。 */
   dependencies: Record<string, string>
   /** dsh.profile.bundles。 */
@@ -488,7 +488,7 @@ export function parseProbe(stdout: string): Record<string, boolean> {
 }
 
 /** 一次「解压 + 安装 + 删 tgz」的结果。 */
-export interface LinkInstallResult {
+interface LinkInstallResult {
   ok: boolean
   /** 失败原因（ok=false 时）。 */
   reason?: string

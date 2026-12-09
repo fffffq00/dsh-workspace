@@ -12,7 +12,7 @@
  */
 import type { TeamTaskView } from '../../wire/tasks.js'
 
-export type JobStatus = 'running' | 'stopping' | 'completed' | 'killed' | 'failed'
+type JobStatus = 'running' | 'stopping' | 'completed' | 'killed' | 'failed'
 
 /** 宿主 JobView（线上形状）。 */
 export interface JobView {
@@ -29,7 +29,7 @@ export interface JobView {
   finishedAt?: number
 }
 
-export interface ObservedJob {
+interface ObservedJob {
   text: string
   /** 输出有缺口（环形缓冲已覆盖 / 渲染尾部截断）。 */
   gapBefore: boolean
@@ -69,7 +69,7 @@ export interface CatalogEntry {
   label?: string
 }
 
-export interface TeamMemberProjection {
+interface TeamMemberProjection {
   id: string
   name: string
   role: 'lead' | 'teammate'
@@ -83,7 +83,7 @@ export interface TeamProjection {
   failure?: string
 }
 
-export interface ProjectionSnapshot {
+interface ProjectionSnapshot {
   values?: { subagentCatalog?: readonly CatalogEntry[]; agentTeam?: TeamProjection }
   state?: string
 }
@@ -134,7 +134,7 @@ export function probeSessionList(svc: unknown): SessionListStore | undefined {
 }
 
 /** 宿主 dsh-client-ui-subagent 的子代理对话资源地址（与其 subagentChatAddress 逐字一致）。 */
-export const SUBAGENT_CHAT_PREFIX = 'dsh-resource://subagentchat/session/'
+const SUBAGENT_CHAT_PREFIX = 'dsh-resource://subagentchat/session/'
 export function subagentChatAddress(address: SubagentAddress): string {
   const query = new URLSearchParams({ parent: address.parentSessionId, mode: address.mode })
   return `${SUBAGENT_CHAT_PREFIX}${encodeURIComponent(address.childSessionId)}?${query.toString()}`

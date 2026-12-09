@@ -50,7 +50,7 @@ function hostInfo(api: WorkspaceApi, hostId: string): Promise<{ host: string; us
 }
 
 /** 打开外部 URL：桌面版经宿主（渲染进程拒绝非 http(s) 新窗口），网页版直接交给浏览器。 */
-export async function launchUrl(api: WorkspaceApi, url: string): Promise<void> {
+async function launchUrl(api: WorkspaceApi, url: string): Promise<void> {
   if (isDesktopRenderer()) {
     await api.call('openExternalUrl', { url })
     return
@@ -67,7 +67,7 @@ export async function launchUrl(api: WorkspaceApi, url: string): Promise<void> {
   a.remove()
 }
 
-export interface FileMenuOptions {
+interface FileMenuOptions {
   t: Translate
   api: WorkspaceApi
   hostId: string
@@ -95,7 +95,7 @@ export interface FileMenuOptions {
   onBatchDone?(): void
 }
 
-export interface FileMenu {
+interface FileMenu {
   node: ReactNode
   /** 在条目上右键。path 为远程绝对路径。 */
   openFor(e: ReactMouseEvent, path: string, isDir: boolean): void
