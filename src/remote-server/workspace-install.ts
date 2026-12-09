@@ -288,8 +288,3 @@ export function createSftpUploader(upload: (source: Readable, remoteName: string
     return await upload(createReadStream(localFile), remoteName)
   }
 }
-
-/** 远端暂存目录的绝对路径（去掉 $HOME 前缀，由 shell 展开）。 */
-export function stageCommand(): string {
-  return withPath(`mkdir -p ${REMOTE_STAGE_DIR} && echo ${REMOTE_STAGE_DIR}`)
-}

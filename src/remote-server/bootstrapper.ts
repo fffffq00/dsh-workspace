@@ -174,13 +174,6 @@ export interface BootstrapOptions {
    * 第一行就复用返回，插件同步整段被跳过 —— 用户看到「已同步」但远端什么都没变。
    */
   skipReuse?: boolean
-  /**
-   * 同步时是否清理「远端有、但不在本次同步清单里」的插件。
-   *
-   * **默认 false**：远端插件由用户在「插件」页独立管理，同步只做增量安装，
-   * 绝不擅自删除远端已有插件或覆盖其启停状态。
-   */
-  pruneStalePlugins?: boolean
   /** 时钟（测试用）。 */
   now?: () => number
   /** 睡眠（测试用，避免真实等待）。 */
@@ -313,13 +306,7 @@ export class RemoteServerBootstrapper {
   /** 当前步骤的计时（同一段文案反复上报时不重置，见 tickStepClock）。 */
   private clock: StepClock | undefined
 
-  constructor(private readonly options: BootstrapOptions) {
-    // 默认 false：同步只做增量安装，绝不擅自删除远端已有插件（见 BootstrapOptions.pruneStalePlugins）。
-    this.pruneStale = options.pruneStalePlugins === true
-  }
-
-  /** 是否清理远端残留插件（默认 false，见 BootstrapOptions.pruneStalePlugins）。 */
-  private readonly pruneStale: boolean
+  constructor(private readonly options: BootstrapOptions) {}
 
   private progress(step: string, stage?: BootstrapStage): void {
     if (stage !== undefined) this.stage = stage
@@ -839,21 +826,12 @@ export class RemoteServerBootstrapper {
       }
     }
 
-    // 残留清理默认**关闭**：远端主机上的插件现在由用户在「插件」页独立管理，
-    // 同步只负责把本地勾了「自动同步」的插件增量推上去，绝不擅自删除远端已有插件
-    // （更不会动用户在那里独立设置的启用 / 禁用状态）。需要清理时显式传 prune: true。
-    if (this.pruneStale) {
-      const targets = specs.map((entry) => entry.name)
-      const stale = stalePlugins(remote, targets)
-      if (stale.length > 0) {
-        step(`正在清理残留插件：${stale.join(', ')}`, 'sync-plugins')
-        report.removed?.push(...(await this.pruneRemotePlugins(stale, step)))
-      }
-    }
-
+    // 远端主机上的插件由用户在「插件」页独立管理：同步只负责把本地勾了「自动同步」的
+    // 插件增量推上去，**绝不擅自删除远端已有插件**（更不会动用户在那里独立设置的
+    // 启用 / 禁用状态）。需要删插件请到插件页逐个卸载。
     step(
       report.failed.length === 0
-        ? `插件同步完成（新装 ${report.installed.length} 个，${report.upToDate?.length ?? 0} 个已是最新，清理 ${report.removed?.length ?? 0} 个残留）`
+        ? `插件同步完成（新装 ${report.installed.length} 个，${report.upToDate?.length ?? 0} 个已是最新）`
         : `插件同步完成：成功 ${report.installed.length} 个，失败 ${report.failed.length} 个`,
       'sync-plugins'
     )

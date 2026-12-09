@@ -7,12 +7,9 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_SERVER_CONFIG,
   disabledPluginSet,
-  effectiveSyncPlugins,
-  filterByWhitelist,
   hostKeyOf,
   looksLikeWindowsPath,
   normalizeServerConfig,
-  pluginInWhitelist,
   shouldRegisterWorkspace,
   shouldSyncProfile,
   toggleExcludePlugin,
@@ -105,76 +102,8 @@ describe('路径与主机键工具', () => {
   })
 })
 
-describe('全局默认排除与生效清单（并集）', () => {
-  const available = ['dsh-code-index', 'dsh-code-graph', 'dsh-free-search', 'billion-context']
+describe('全局默认排除清单', () => {
   const defaults = ['dsh-free-search', 'billion-context']
-
-  it('主机没有额外勾选时 = 全量减去全局排除', () => {
-    expect(effectiveSyncPlugins({ enabled: true, submode: 'tool-offload' }, defaults, available)).toEqual([
-      'dsh-code-index',
-      'dsh-code-graph'
-    ])
-  })
-
-  it('全局排除为空时回到全量（老行为）', () => {
-    expect(effectiveSyncPlugins(undefined, [], available)).toEqual(available)
-  })
-
-  it('本地新增自动同步的插件会自动进入已有主机的最终清单', () => {
-    const before = effectiveSyncPlugins({ enabled: true, submode: 'tool-offload', syncPlugins: ['dsh-extra'] }, defaults, available)
-    // 本地把 dsh-free-search 打开自动同步：从全局排除名单里移出。
-    const after = effectiveSyncPlugins({ enabled: true, submode: 'tool-offload', syncPlugins: ['dsh-extra'] }, ['billion-context'], available)
-    expect(before).toEqual(['dsh-code-index', 'dsh-code-graph', 'dsh-extra'])
-    expect(after).toEqual(['dsh-code-index', 'dsh-code-graph', 'dsh-free-search', 'dsh-extra'])
-  })
-
-  it('主机额外勾选与本地清单取并集，互不覆盖', () => {
-    const explicit: RemoteServerConfig = {
-      enabled: true,
-      submode: 'tool-offload',
-      syncPlugins: ['dsh-free-search', 'dsh-extra']
-    }
-    // dsh-free-search 本来就在本地排除里 → 由主机额外勾选补回；其余保持本地基线。
-    expect(effectiveSyncPlugins(explicit, defaults, available)).toEqual([
-      'dsh-code-index',
-      'dsh-code-graph',
-      'dsh-free-search',
-      'dsh-extra'
-    ])
-  })
-
-  it('老数据里的白名单快照会被减掉基线，只留真正额外的部分', () => {
-    const legacy: RemoteServerConfig = {
-      enabled: true,
-      submode: 'tool-offload',
-      syncPlugins: ['dsh-code-index', 'dsh-code-graph', 'dsh-extra']
-    }
-    const effective = effectiveSyncPlugins(legacy, defaults, available)
-    // 结果与基线相同，不会把已移出自动同步的插件继续装回去。
-    expect(effective).toEqual(['dsh-code-index', 'dsh-code-graph', 'dsh-extra'])
-    expect(effective.filter((name) => !['dsh-code-index', 'dsh-code-graph'].includes(name))).toEqual(['dsh-extra'])
-  })
-
-  it('主机空白名单 + 本地排除全部 = 一个都不装', () => {
-    expect(effectiveSyncPlugins({ enabled: true, submode: 'tool-offload', syncPlugins: [] }, available, available)).toEqual([])
-  })
-
-  it('候选为空时只剩主机额外勾选；都没有则空清单', () => {
-    expect(effectiveSyncPlugins(undefined, defaults, [])).toEqual([])
-    expect(effectiveSyncPlugins({ enabled: true, submode: 'tool-offload', syncPlugins: ['x'] }, defaults, [])).toEqual(['x'])
-  })
-
-  it('pluginInWhitelist / filterByWhitelist 按并集判定', () => {
-    const config: RemoteServerConfig = { enabled: true, submode: 'tool-offload', syncPlugins: ['dsh-free-search'] }
-    expect(pluginInWhitelist(config, 'dsh-code-index', defaults, available)).toBe(true)
-    expect(pluginInWhitelist(config, 'dsh-free-search', defaults, available)).toBe(true)
-    expect(pluginInWhitelist(config, 'billion-context', defaults, available)).toBe(false)
-    expect(filterByWhitelist(config, available, defaults, available)).toEqual([
-      'dsh-code-index',
-      'dsh-code-graph',
-      'dsh-free-search'
-    ])
-  })
 
   it('toggleExcludePlugin 增删去重且保持顺序', () => {
     expect(toggleExcludePlugin(defaults, 'dsh-skill-hub', true)).toEqual([...defaults, 'dsh-skill-hub'])

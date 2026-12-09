@@ -125,7 +125,7 @@ export function shouldRegisterWorkspace(config: RemoteServerConfig): boolean {
   return config.autoRegisterWorkspace !== false
 }
 
-// ---------------------------------------------------------------- 插件同步清单（并集）/ 启用判定
+// ---------------------------------------------------------------- 插件同步清单 / 启用判定
 
 /** 「本地自动同步清单」：本机可同步的候选减去全局「默认不同步」名单。 */
 export function localAutoSyncPlugins(defaults: readonly string[], available: readonly string[]): string[] {
@@ -135,73 +135,11 @@ export function localAutoSyncPlugins(defaults: readonly string[], available: rea
 }
 
 /**
- * 迁移旧主机配置：从保存的清单里剔除「已经在本地自动同步里」的项，只留真正额外的。
- *
- * 老版本把这份清单当白名单用（往往是全量），并集语义下必须减掉基线，
- * 否则主机上会永久留着一份过期快照 —— 本地关掉自动同步的插件仍会被它继续装回远端。
- */
-function withoutBaseline(list: readonly string[], baseline: readonly string[]): string[] {
-  if (baseline.length === 0) return [...list]
-  const base = new Set(baseline)
-  return list.filter((name) => !base.has(name))
-}
-
-/**
- * 某插件最终是否会被同步到该主机。
- *
- * = `本地自动同步清单` ∪ `主机额外勾选`。本地清单变了，所有主机跟着变；
- * 主机额外勾选只增不减，不会被本地设置抹掉。
- */
-export function pluginInWhitelist(
-  config: RemoteServerConfig | undefined,
-  name: string,
-  defaults: readonly string[] = [],
-  available: readonly string[] = []
-): boolean {
-  if (localAutoSyncPlugins(defaults, available).includes(name)) return true
-  return config?.syncPlugins?.includes(name) === true
-}
-
-/** 按最终同步清单过滤一份插件清单（保序）。 */
-export function filterByWhitelist(
-  config: RemoteServerConfig | undefined,
-  names: readonly string[],
-  defaults: readonly string[] = [],
-  available: readonly string[] = []
-): string[] {
-  if (config?.syncPlugins === undefined && defaults.length === 0) return [...names]
-  const allowed = new Set(effectiveSyncPlugins(config, defaults, available))
-  return names.filter((name) => allowed.has(name))
-}
-
-/**
  * 该工作区已禁用的插件集合（空集合 = 全部启用）。
  * 返回 `ReadonlySet` 而不是数组：offload 过滤是热路径，逐条 `includes` 是 O(n²)。
  */
 export function disabledPluginSet(config: RemoteServerConfig | undefined): ReadonlySet<string> {
   return new Set(config?.disabledPlugins ?? [])
-}
-
-/**
- * 「实际会同步的插件清单」——**本地自动同步清单**与**主机额外勾选**的并集。
- *
- * 三层语义：
- * 1. 基线 = `available` 减去 `defaults`（本机「插件 → 本地」页的自动同步集合）。
- * 2. 主机已保存的 `syncPlugins` 是**额外勾选**：与基线取并集，且减掉已在基线里的项
- *    （老版本存的是白名单，可能包含整份全量，迁移时自动剔除，避免冗余与过期快照）。
- * 3. `available` 为空（读不到本地 profile）→ 只剩主机额外勾选；都没有时返回 `[]`。
- *
- * 返回 `string[]` 而非 `undefined`，是为了让三个消费点（同步、展示、执行）
- * 拿到的都是同一份具体清单，不会各自解释 `undefined`。
- */
-export function effectiveSyncPlugins(
-  config: RemoteServerConfig | undefined,
-  defaults: readonly string[],
-  available: readonly string[]
-): string[] {
-  const base = localAutoSyncPlugins(defaults, available)
-  const extra = withoutBaseline(config?.syncPlugins ?? [], base)
-  return [...new Set([...base, ...extra])]
 }
 
 /**

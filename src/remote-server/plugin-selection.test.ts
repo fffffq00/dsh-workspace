@@ -9,10 +9,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   disabledPluginSet,
-  filterByWhitelist,
   normalizeServerConfig,
   pluginEnabled,
-  pluginInWhitelist,
   pluginListOf,
   PLUGIN_LIST_MAX,
   serializeServerConfig
@@ -58,29 +56,8 @@ describe('pluginListOf', () => {
   })
 })
 
-describe('同步清单的并集语义', () => {
+describe('syncPlugins 序列化', () => {
   const base = { enabled: true, submode: 'tool-offload' as const }
-  const available = ['dsh-code-index', 'dsh-code-graph', 'dsh-free-search']
-  const defaults = ['dsh-free-search']
-
-  it('未保存额外勾选 = 本地自动同步清单', () => {
-    const config = normalizeServerConfig(base)
-    expect(pluginInWhitelist(config, 'dsh-code-index', defaults, available)).toBe(true)
-    expect(pluginInWhitelist(config, 'dsh-free-search', defaults, available)).toBe(false)
-    expect(filterByWhitelist(config, ['dsh-free-search', 'dsh-code-index'], defaults, available)).toEqual(['dsh-code-index'])
-  })
-
-  it('额外勾选可以把本地关掉自动同步的插件补回来', () => {
-    const config = normalizeServerConfig({ ...base, syncPlugins: ['dsh-free-search'] })
-    expect(pluginInWhitelist(config, 'dsh-free-search', defaults, available)).toBe(true)
-    expect(pluginInWhitelist(config, 'dsh-code-index', defaults, available)).toBe(true)
-    expect(pluginInWhitelist(config, 'dsh-code-graph', defaults, available)).toBe(true)
-  })
-
-  it('额外勾选不会把本地自动同步的插件挤掉', () => {
-    const config = normalizeServerConfig({ ...base, syncPlugins: ['only-extra'] })
-    expect(filterByWhitelist(config, available, defaults, available)).toEqual(['dsh-code-index', 'dsh-code-graph'])
-  })
 
   it('空额外勾选不写回文件（空数组 = 没有额外项）', () => {
     const none = normalizeServerConfig(base)

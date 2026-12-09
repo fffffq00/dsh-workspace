@@ -60,39 +60,3 @@ const LOCAL_ONLY_NAMES: ReadonlySet<string> = new Set(LOCAL_ONLY_PLUGINS.map((en
 export function isLocalOnlyPlugin(name: string): boolean {
   return LOCAL_ONLY_NAMES.has(name)
 }
-
-/** 该包名默认不同步的原因；不在名单里返回 undefined。 */
-export function localOnlyReason(name: string): string | undefined {
-  return LOCAL_ONLY_PLUGINS.find((entry) => entry.name === name)?.reason
-}
-
-/**
- * 从「本机可同步的插件清单」推出默认勾选结果。
- *
- * 返回的每一项都带 `defaultOn` 与 `reason`，UI 直接渲染即可；
- * 顺序保持传入顺序（调用方已按名字排序）。
- */
-export interface PluginCatalogEntry {
-  name: string
-  /** 默认是否勾选（= 是否建议同步）。 */
-  defaultOn: boolean
-  /** 默认不勾选的原因；默认勾选时为 undefined。 */
-  reason?: string
-}
-
-export function pluginCatalog(available: readonly string[]): PluginCatalogEntry[] {
-  return available.map((name) => {
-    const reason = localOnlyReason(name)
-    return reason === undefined ? { name, defaultOn: true } : { name, defaultOn: false, reason }
-  })
-}
-
-/**
- * 默认勾选的插件名清单。
- *
- * 用于「新建主机」时预填 `syncPlugins`：老工作区不写这个字段（= 全量，行为不变），
- * 只有用户显式动过勾选才落盘。
- */
-export function defaultSyncPlugins(available: readonly string[]): string[] {
-  return available.filter((name) => !isLocalOnlyPlugin(name))
-}
