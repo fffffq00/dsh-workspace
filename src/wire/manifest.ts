@@ -193,6 +193,8 @@ const INPUTS: Record<MethodName, z.ZodType> = {
   ]),
   setFilesTakeover: z.object({ enabled: z.boolean() }),
   presentedFile: z.object({ sessionId: z.string().min(1).max(256), seq: z.number().int().nonnegative(), index: z.number().int().min(0).max(1000) }),
+  workspaceRoots: z.object({ sessionId: z.string().min(1).max(256) }).strict(),
+  resolveResource: z.object({ address: z.string().min(1).max(8192), sessionId: z.string().min(1).max(256).optional() }).strict(),
   // 本机只读：是否绝对、是否 UNC / 设备路径由 local-fs.ts 的 resolveReadablePath 按平台校验。
   localRead: z.object({ path: localAbsPath }),
   localReadData: z.object({ path: localAbsPath }),

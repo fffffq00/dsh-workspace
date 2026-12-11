@@ -14,7 +14,10 @@
  * 查询失败（旧宿主、会话不在、网络）一律放行给宿主 —— 最差也就是回到接管前的报错，不会更糟。
  */
 import type { WorkspaceApi } from '../api.js'
-import { sessionFileAddress, type RemoteIndex } from './remote-index.js'
+import type { WorkspaceRootsIndex } from '../workspace/roots-index.js'
+
+/** presentedFile 返回的远程文件：绝对路径（定位用）+ 已解析的 URI（打开用，原样透传）。 */
+type PresentedRemote = { hostId: string; remotePath: string; uri: string }
 
 /** 宿主卡片文件动作路由（dsh-client-ui-deliverables 的 PRESENT_OPEN_PATH）。 */
 const PRESENT_OPEN_SUFFIX = '/api/present.open'
@@ -22,10 +25,11 @@ const PRESENT_OPEN_SUFFIX = '/api/present.open'
 export const SIDEBAR_PREVIEW_APP_ID = 'dsh-workspace:sidebar-preview'
 
 export interface PresentActionDeps {
-  index: RemoteIndex
+  /** 宿主给的工作区根：只用来判断「这个会话是不是工作区会话」（根为 null 就不接管）。 */
+  roots: WorkspaceRootsIndex
   api: Pick<WorkspaceApi, 'call'>
-  /** 在侧栏打开文件地址。 */
-  openResource(address: string): void
+  /** 在侧栏打开资源 URI（宿主给的 uri，原样透传）。 */
+  openResource(uri: string): void
   /** 打开「文件管理」并定位到远程路径。 */
   revealInFiles(sessionId: string, remotePath: string): void
   /**
@@ -73,16 +77,20 @@ export function parsePresentRequest(
 async function handlePresentRequest(
   req: NonNullable<ReturnType<typeof parsePresentRequest>>,
   deps: PresentActionDeps,
-  lookup: (sessionId: string, seq: number, index: number) => Promise<string | null>
+  lookup: (sessionId: string, seq: number, index: number) => Promise<PresentedRemote | null>
 ): Promise<Response | undefined> {
-  if (deps.index.bySession(req.sessionId) === undefined) return undefined
-  let remotePath: string | null
+  // 会话没有工作区（根为 null）：不发任何 RPC，交还宿主。
+  // 首屏竞态：插件刚加载时缓存还是空的，这里要先向宿主要一次，否则会把远程会话误判成本机会话，
+  // 卡片的 ▾ 菜单就落到宿主原生打开上（远端文件必然 not-found）。
+  const root = deps.roots.rootOf(req.sessionId) ?? (await deps.roots.refresh(req.sessionId).catch(() => null)) ?? undefined
+  if (root === undefined) return undefined
+  let remote: PresentedRemote | null
   try {
-    remotePath = await lookup(req.sessionId, req.seq, req.index)
+    remote = await lookup(req.sessionId, req.seq, req.index)
   } catch {
     return undefined
   }
-  if (remotePath === null) return undefined // 远程会话里交付的本机文件：交还宿主原生打开
+  if (remote === null) return undefined // 远程会话里交付的本机文件：交还宿主原生打开
   if (req.method === 'GET') {
     // 不用 Response.json 静态方法：Safari 17 以下没有（纯 Web 访问时）。
     const body = JSON.stringify([{ id: SIDEBAR_PREVIEW_APP_ID, name: deps.previewLabel(), default: true, icon: null }])
@@ -90,10 +98,11 @@ async function handlePresentRequest(
   }
   if (req.action === 'reveal') {
     // 422 = 宿主的「没有可用的主机路径」：卡片提示在侧边栏预览，与实际情况相符。
-    if (!deps.canReveal(req.sessionId, remotePath)) return new Response(null, { status: 422, headers: { 'cache-control': 'no-store' } })
-    deps.revealInFiles(req.sessionId, remotePath)
+    if (!deps.canReveal(req.sessionId, remote.remotePath)) return new Response(null, { status: 422, headers: { 'cache-control': 'no-store' } })
+    deps.revealInFiles(req.sessionId, remote.remotePath)
   } else {
-    deps.openResource(sessionFileAddress(req.sessionId, remotePath))
+    // 宿主已把绝对路径解析成 URI：原样交给侧栏，不在浏览器侧拼地址。
+    deps.openResource(remote.uri)
   }
   return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } })
 }
@@ -129,13 +138,13 @@ export function installPresentActions(deps: PresentActionDeps, target: { fetch: 
   const original = target.fetch
   if (typeof original !== 'function') return () => undefined
   // 同一个交付文件的路径不会变（事件是只读日志）：按坐标缓存，▾ 菜单反复打开不再发 RPC。
-  const cache = new Map<string, Promise<string | null>>()
+  const cache = new Map<string, Promise<PresentedRemote | null>>()
   const state: Installed = { deps, original, wrapped: undefined as unknown as Fetch }
-  const lookup = (sessionId: string, seq: number, index: number): Promise<string | null> => {
+  const lookup = (sessionId: string, seq: number, index: number): Promise<PresentedRemote | null> => {
     const key = `${sessionId}\n${seq}\n${index}`
     let hit = cache.get(key)
     if (hit === undefined) {
-      hit = state.deps.api.call('presentedFile', { sessionId, seq, index }).then((r) => r.remote?.remotePath ?? null)
+      hit = state.deps.api.call('presentedFile', { sessionId, seq, index }).then((r) => r.remote ?? null)
       // 失败不缓存：下次点击重试。
       hit.catch(() => cache.delete(key))
       cache.set(key, hit)

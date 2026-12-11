@@ -7,13 +7,17 @@
  * 分工：宿主端只做「解析 + 校验 + 分类」（本机 fs.stat / 远程 SFTP stat），真正的打开在浏览器端：
  * 工具卡片（tool.call.toolview）看到结果由 running 变成 ok 时调 sidebarRight 打开（见 client/sidebar/open-in-sidebar.tsx）。
  * 所以只有「当前显示该会话的页面」会打开；历史重放按 callId 去重，不会重复打开。
- * 参数、返回值与 dsh-better-sidebar 的 sidebar_open 一致（另加 remoteHost），本插件在 Agent 作用域里遮蔽它。
- * 方案：.docs/远程工作区/侧边栏自建方案.md 3.6
+ * 参数、返回值与 dsh-better-sidebar 的 sidebar_open 一致（另加 uri / remoteHost），本插件在 Agent 作用域里遮蔽它。
+ *
+ * 路径解析只有一份实现：workspace/path-resolver.ts。这里不做任何前缀匹配 / 工作区反查：
+ * 解析出的绝对终值原样写进 uri，浏览器直接用它打开。
+ * execPath 边界（issue #17）：模型给的是 SSH exec 视角，解析与 stat 都在 exec 视角做，
+ * 写进 uri / target 之前用 path-view 换回 SFTP 视角 —— exec 视角不进入 URI、工具结果或前端。
+ * 方案：.docs/远程工作区/路径唯一事实来源.md、.docs/远程工作区/侧边栏自建方案.md 3.6
  */
 import { stat } from 'node:fs/promises'
-import path from 'node:path'
 import type { RemoteBinding } from '../workspace/bindings.js'
-import { classifyPresentPath, type ClassifyOptions } from './present-tool.js'
+import { encodePathUri, fromLocalPosix, resolveWorkspacePath, type WorkspaceRoot } from '../workspace/path-resolver.js'
 import type { RemoteStat } from './backend.js'
 import {
   OPEN_TOOL_NAME,
@@ -25,22 +29,21 @@ import {
 } from '../wire/open-in-sidebar.js'
 
 /** 目标的解析结果（尚未 stat）。 */
-type OpenPlan = { type: 'url'; url: string; title: string } | { type: 'local'; path: string } | { type: 'remote'; remotePath: string }
+export type OpenPlan =
+  | { type: 'url'; url: string; title: string }
+  | { type: 'path'; hostKey: string; absPath: string; remote: boolean }
 
-interface PlanOptions extends ClassifyOptions {
-  /** 会话 cwd（本机会话的相对路径基准）。 */
-  cwd?: string
-  /** 会话所在的远程工作区；本机会话为 undefined。 */
-  binding?: RemoteBinding
+export interface PlanOptions {
+  /** 全部已登记工作区（识别「模型照抄的占位目录路径」用）。 */
+  roots: readonly WorkspaceRoot[]
+  /** 当前会话所属工作区。 */
+  root: WorkspaceRoot
 }
 
 /**
  * 分类目标：
  * - http(s) → 网址（必须能被 URL 解析）；其他协议一律拒绝，但 C:\ / C:/ 盘符是路径不是协议。
- * - 远程会话：路径按远程根解析（相对路径、/ 开头、占位目录下的本机路径都算远程）；
- *   盘符 / UNC 是本机；macOS / Linux 上「/ 开头且不在远程根下」的路径做本机存在 + 远端不存在判断
- *   （与 present 共用 classifyPresentPath，见关键记忆「跨平台路径约定」）。
- * - 本机会话：绝对路径原样，相对路径相对会话 cwd。
+ * - 其余一律交给唯一解析器 resolveWorkspacePath（绝对路径原样、相对路径一次拼接、占位目录路径换算）。
  */
 export async function planOpenTarget(raw: string, options: PlanOptions): Promise<OpenPlan> {
   const input = raw.trim()
@@ -55,14 +58,8 @@ export async function planOpenTarget(raw: string, options: PlanOptions): Promise
     return { type: 'url', url: input, title: parsed.hostname !== '' ? parsed.hostname : input }
   }
   if (hasOtherScheme(input)) throw new Error(`${OPEN_TOOL_NAME} only accepts http:// and https:// URLs; use a path for files and folders`)
-  if (options.binding !== undefined) {
-    const kind = await classifyPresentPath(options.binding, input, options)
-    if (kind.kind === 'remote') return { type: 'remote', remotePath: kind.remotePath }
-    return { type: 'local', path: path.resolve(input) }
-  }
-  if (path.isAbsolute(input) || /^[a-zA-Z]:[\\/]/.test(input)) return { type: 'local', path: path.resolve(input) }
-  if (options.cwd === undefined || options.cwd === '') throw new Error(`"${input}" is relative but this session has no working directory; pass an absolute path`)
-  return { type: 'local', path: path.resolve(options.cwd, input) }
+  const resolved = resolveWorkspacePath(options.roots, options.root, input)
+  return { type: 'path', hostKey: resolved.hostKey, absPath: resolved.absPath, remote: resolved.remote }
 }
 
 function baseNameOf(p: string): string {
@@ -71,9 +68,17 @@ function baseNameOf(p: string): string {
   return at === -1 ? trimmed : trimmed.slice(at + 1)
 }
 
+/** 会话所属工作区（exec 视角）+ 其远程绑定（本机工作区没有绑定）。 */
+export interface OpenSession {
+  root: WorkspaceRoot
+  binding?: RemoteBinding
+}
+
 export interface OpenToolDeps {
-  /** 按会话 cwd 查远程工作区绑定（执行时现查：会话可能已换工作区）。 */
-  resolveBinding(cwd: string | undefined): RemoteBinding | undefined
+  /** 全部已登记工作区（解析器识别占位目录路径用；远程根为 exec 视角，与模型输入的写法一致）。 */
+  roots: readonly WorkspaceRoot[]
+  /** 会话 cwd → 当前工作区（执行时现查：会话可能已换工作区）；不是任何工作区时返回 undefined。 */
+  resolveSession(cwd: string | undefined): OpenSession | undefined
   /** 远程 stat（跟随符号链接）；不存在返回 undefined。 */
   remoteStat(binding: RemoteBinding, remotePath: string): Promise<RemoteStat | undefined>
   /**
@@ -83,8 +88,6 @@ export interface OpenToolDeps {
   clientPath?: (binding: RemoteBinding, remotePath: string) => Promise<string>
   /** 本机 stat 替身（测试用）。 */
   localStat?: (p: string) => Promise<{ isDirectory(): boolean }>
-  /** 平台替身（测试用）。 */
-  platform?: NodeJS.Platform
 }
 
 interface OpenExec {
@@ -92,42 +95,53 @@ interface OpenExec {
   agent?: { session: { header?: { cwd?: string } } }
 }
 
-/** 执行一次打开请求：解析、校验存在性、区分文件 / 文件夹。 */
+/** 执行一次打开请求：解析、校验存在性、区分文件 / 文件夹，并把绝对终值写成 URI。 */
 export async function executeOpen(deps: OpenToolDeps, args: { target: string; title?: string }, exec: OpenExec): Promise<OpenValue> {
   exec.signal?.throwIfAborted()
   if (exec.agent === undefined) throw new Error(`${OPEN_TOOL_NAME} requires an initiating agent`)
-  const cwd = exec.agent.session.header?.cwd
-  const binding = deps.resolveBinding(cwd)
-  const remoteExists = async (p: string): Promise<boolean> =>
-    binding !== undefined && (await deps.remoteStat(binding, p).catch(() => undefined)) !== undefined
-  const plan = await planOpenTarget(args.target, { cwd, binding, remoteExists, ...(deps.platform !== undefined ? { platform: deps.platform } : {}) })
+  const session = deps.resolveSession(exec.agent.session.header?.cwd)
+  if (session === undefined) throw new Error(`${OPEN_TOOL_NAME}: this session's working directory is not a known workspace`)
+  // 会话自己的根也在 roots 里：占位目录路径按最深的工作区换算（规格书「唯一例外」）。
+  const plan = await planOpenTarget(args.target, { roots: [session.root, ...deps.roots], root: session.root })
   const custom = typeof args.title === 'string' && args.title.trim() !== '' ? args.title.trim() : undefined
 
-  if (plan.type === 'url') return { kind: 'url', target: plan.url, title: custom ?? plan.title, delivered: true }
+  if (plan.type === 'url') return { kind: 'url', target: plan.url, uri: plan.url, title: custom ?? plan.title, delivered: true }
 
   let kind: OpenKind
   let target: string
-  if (plan.type === 'remote') {
-    const info = await deps.remoteStat(binding as RemoteBinding, plan.remotePath)
-    if (info === undefined) throw new Error(`"${args.target}" does not exist on the remote host (resolved to "${plan.remotePath}")`)
+  if (plan.remote) {
+    const binding = session.binding
+    if (binding === undefined) throw new Error(`${OPEN_TOOL_NAME}: this session has no remote binding for "${args.target}"`)
+    const info = await deps.remoteStat(binding, plan.absPath)
+    if (info === undefined) throw new Error(`"${args.target}" does not exist on the remote host (resolved to "${plan.absPath}")`)
     kind = info.type === 'dir' ? 'folder' : 'file'
-    target = deps.clientPath === undefined ? plan.remotePath : await deps.clientPath(binding as RemoteBinding, plan.remotePath)
+    target = deps.clientPath === undefined ? plan.absPath : await deps.clientPath(binding, plan.absPath)
   } else {
     let info: { isDirectory(): boolean }
+    // 解析器给的是本地 POSIX 形式（/C:/x）；stat 要宿主原生写法。
+    const nativePath = fromLocalPosix(plan.absPath)
     try {
-      info = await (deps.localStat ?? stat)(plan.path)
+      info = await (deps.localStat ?? stat)(nativePath)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT' || code === 'ENOTDIR') throw new Error(`"${args.target}" does not exist (resolved to "${plan.path}")`, { cause: error })
-      if (code === 'EACCES' || code === 'EPERM') throw new Error(`"${plan.path}" is not readable`, { cause: error })
-      throw new Error(`cannot open "${plan.path}": ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+      if (code === 'ENOENT' || code === 'ENOTDIR') throw new Error(`"${args.target}" does not exist (resolved to "${plan.absPath}")`, { cause: error })
+      if (code === 'EACCES' || code === 'EPERM') throw new Error(`"${plan.absPath}" is not readable`, { cause: error })
+      throw new Error(`cannot open "${plan.absPath}": ${error instanceof Error ? error.message : String(error)}`, { cause: error })
     }
     kind = info.isDirectory() ? 'folder' : 'file'
-    target = plan.path
+    target = plan.absPath
   }
   exec.signal?.throwIfAborted()
   const title = custom ?? (baseNameOf(target) || target)
-  return { kind, target, title, delivered: true, ...(plan.type === 'remote' ? { remoteHost: (binding as RemoteBinding).hostId } : {}) }
+  return {
+    kind,
+    target,
+    // 绝对终值（远程已是 SFTP 视角）原样编码：浏览器不再拼路径、不再反查工作区。
+    uri: encodePathUri(plan.hostKey, target),
+    title,
+    delivered: true,
+    ...(plan.remote ? { remoteHost: plan.hostKey } : {})
+  }
 }
 
 /**
@@ -157,6 +171,7 @@ export function openToolDefinition(deps: OpenToolDeps, name: string = OPEN_TOOL_
         properties: {
           kind: { type: 'string', required: true, enum: ['file', 'folder', 'url'], description: 'What was opened: file | folder | url.' },
           target: { type: 'string', required: true, description: 'The absolute path (local or remote) or URL that was opened.' },
+          uri: { type: 'string', required: true, description: 'Resource URI of the opened target (dsh-resource://dshws/<hostKey>/<absPath>; the URL itself for a web page).' },
           title: { type: 'string', required: true, description: 'The tab title used (provided title, basename, or hostname).' },
           delivered: { type: 'boolean', required: true, description: 'The request was handed to the conversation view.' },
           remoteHost: { type: 'string', description: 'Present when the target is on the remote host of this workspace.' }

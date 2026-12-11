@@ -1,5 +1,5 @@
 /*
- * @Description: H5 抽屉 —— 会话 cwd 缓存（RemoteIndex 判定远程 / 本机工作区、解析相对路径的数据源）
+ * @Description: H5 抽屉 —— 会话 cwd 缓存（打开抽屉时按会话 cwd 定位用；工作区根另有来源：宿主 workspaceRoots）
  * @Author: YangHeng
  * @Date: 2026-11-19 16:55:00
  * @FilePath: /dsh-workspace/src/mobile/sheet/cwd.ts
@@ -59,19 +59,4 @@ export async function ensureSessionCwd(sessionId: string): Promise<string | unde
   }
   await listLoad
   return cwds.get(sessionId)
-}
-
-/** 冒充宿主 sessions 服务的最小形状（RemoteIndex 只用 list.getSnapshot().byId[id].cwd 与 subscribe）。 */
-export const sessionsService = {
-  list: {
-    getSnapshot(): { byId: Record<string, { cwd?: string } | undefined> } {
-      const byId: Record<string, { cwd?: string }> = {}
-      for (const [id, cwd] of cwds) byId[id] = { cwd }
-      return { byId }
-    },
-    subscribe(listener: () => void): () => void {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    }
-  }
 }

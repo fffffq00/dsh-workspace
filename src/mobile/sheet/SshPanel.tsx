@@ -14,7 +14,7 @@ import { ERROR_CODES } from '../../wire/contract.js'
 import type { HostView } from '../../types.js'
 import { RemoteCallError } from '../../client/api.js'
 import { TerminalView, type TerminalHandle } from '../../client/terminal/TerminalView.js'
-import { api, errorText, index, t, useWorkspaceReady } from './env.js'
+import { api, errorText, roots, t, useWorkspaceReady } from './env.js'
 import { QUICK_KEYS, applyCtrl, quickKeySequence } from './keys.js'
 import type { PanelProps } from './panel.js'
 import { Icon, type IconName } from '../icons.js'
@@ -38,7 +38,12 @@ export default function SshPanel(props: PanelProps) {
   const ready = useWorkspaceReady(sessionId)
   const [chosen, setChosen] = useState<string | undefined>(() => chosenHosts.get(sessionId))
   if (ready !== 'ready') return <div className="m-sheet-note">{t('term.connecting')}</div>
-  const ws = index.bySession(sessionId)
+  // 会话所属的远程工作区由宿主 workspaceRoots 给出（本机工作区没有 remoteHost → 让用户选主机）。
+  const view = roots.rootOf(sessionId)
+  const ws =
+    view === undefined || view.remoteHost === undefined
+      ? undefined
+      : { hostId: view.remoteHost, remotePath: view.root, title: view.title }
   const target: Target | undefined =
     ws !== undefined ? { hostId: ws.hostId, cwd: ws.remotePath, title: ws.title } : chosen !== undefined ? { hostId: chosen } : undefined
   if (target === undefined) {

@@ -20,13 +20,13 @@
  * 「远程会话里一出现 terminal 标签就关掉换成 SSH」会先挂载宿主终端正文、创建一个本机 PTY 再关掉，有闪烁和进程开销，
  * 所以只接管引导卡片（稳妥方案）。
  */
-import { useCallback, useEffect, useState, useSyncExternalStore, type ComponentType } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType } from 'react'
 import type { ClientContext, Translate } from '../context.js'
 import type { WorkspaceApi } from '../api.js'
-import type { RemoteWorkspaceView } from '../../wire/dto.js'
+import type { WorkspaceRootView } from '../../wire/root-view.js'
 import type { SidebarPrefs } from '../../wire/sidebar-prefs.js'
 import { getSidebarPrefs, subscribeSidebarPrefs } from '../sidebar-prefs.js'
-import type { RemoteIndex } from './remote-index.js'
+import type { WorkspaceRootsIndex } from '../workspace/roots-index.js'
 import { SSH_ID } from './kinds.js'
 
 /** 宿主右侧栏引导页的卡片插槽（keyed、会话作用域）。 */
@@ -57,7 +57,7 @@ interface SlotsLedger {
 }
 
 /** 终端入口走向：宿主终端，或连到某远程工作区的插件 SSH 终端。 */
-type TerminalRoute = { kind: 'host' } | { kind: 'ssh'; workspace: RemoteWorkspaceView }
+type TerminalRoute = { kind: 'host' } | { kind: 'ssh'; workspace: WorkspaceRootView }
 
 /** 接管是否生效：需要「远程工作区使用插件 SSH 终端」开着，且 SSH 标签已注册（关掉 SSH 标签时没有可打开的目标）。 */
 export function takeoverWanted(prefs: Pick<SidebarPrefs, 'remoteSshTerminal' | 'tabs'>): boolean {
@@ -113,8 +113,8 @@ export function registerSshTabType(register: (showGuide: boolean) => () => void,
 }
 
 /** 某会话的终端走向：只有远程工作区会话才改走 SSH，其余（本机会话、工作区列表未加载完）一律宿主终端。 */
-export function terminalRoute(enabled: boolean, workspace: RemoteWorkspaceView | undefined): TerminalRoute {
-  return enabled && workspace !== undefined ? { kind: 'ssh', workspace } : { kind: 'host' }
+export function terminalRoute(enabled: boolean, workspace: WorkspaceRootView | undefined): TerminalRoute {
+  return enabled && workspace !== undefined && workspace.remoteHost !== undefined ? { kind: 'ssh', workspace } : { kind: 'host' }
 }
 
 /** 插件 SSH 标签的导航参数。 */
@@ -139,24 +139,25 @@ export function parseSshParams(params: unknown): SshNavParams {
   return out
 }
 
-/** 远程工作区 → 打开 SSH 标签时带的参数（主机 + 工作区目录）。 */
-export function sshParamsFor(workspace: RemoteWorkspaceView): SshNavParams {
-  return { hostId: workspace.hostId, cwd: workspace.remotePath, title: workspace.title }
+/** 远程工作区根 → 打开 SSH 标签时带的参数（主机 + 工作区目录，都是宿主给的值）。 */
+export function sshParamsFor(workspace: WorkspaceRootView): SshNavParams {
+  return { hostId: workspace.remoteHost ?? '', cwd: workspace.root, title: workspace.title }
 }
 
 /**
  * SSH 标签要连的目标：导航参数里有 hostId 就用它（cwd / title 可选）；否则用当前会话的远程工作区；
  * 都没有（本机会话且未指定主机）返回 undefined，由标签显示「不是远程工作区」的提示。
  */
-export function sshTarget(params: SshNavParams, workspace: RemoteWorkspaceView | undefined): { hostId: string; cwd?: string; title?: string } | undefined {
+export function sshTarget(params: SshNavParams, workspace: WorkspaceRootView | undefined): { hostId: string; cwd?: string; title?: string } | undefined {
+  const remote = workspace !== undefined && workspace.remoteHost !== undefined ? workspace : undefined
   if (params.hostId !== undefined) {
-    const sameHost = workspace !== undefined && workspace.hostId === params.hostId
-    const cwd = params.cwd ?? (sameHost ? workspace.remotePath : undefined)
-    const title = params.title ?? (sameHost ? workspace.title : undefined)
+    const sameHost = remote !== undefined && remote.remoteHost === params.hostId
+    const cwd = params.cwd ?? (sameHost ? remote.root : undefined)
+    const title = params.title ?? (sameHost ? remote.title : undefined)
     return { hostId: params.hostId, ...(cwd !== undefined ? { cwd } : {}), ...(title !== undefined ? { title } : {}) }
   }
-  if (workspace === undefined) return undefined
-  return { hostId: workspace.hostId, cwd: workspace.remotePath, title: workspace.title }
+  if (remote === undefined) return undefined
+  return { hostId: remote.remoteHost as string, cwd: remote.root, title: remote.title }
 }
 
 /** 台账里「没有本插件时会渲染」的宿主卡片：同 key、按 priority 升序（台账已排好）的第一个非本插件条目。 */
@@ -165,11 +166,11 @@ export function findHostGuide(entries: readonly SlotEntryLike[], self: unknown):
 }
 
 /** 远程会话卡片的文案（参数名用 t，便于文案完整性测试静态检查键名）。 */
-function sshGuideCopy(t: Translate, workspace: RemoteWorkspaceView, hostLabel: string | undefined): { title: string; description: string; shell: string } {
+function sshGuideCopy(t: Translate, workspace: WorkspaceRootView, hostLabel: string | undefined): { title: string; description: string; shell: string } {
   const host = hostLabel ?? workspace.title
   return {
     title: t('termTakeover.title', { host }),
-    description: t('termTakeover.desc', { path: workspace.remotePath }),
+    description: t('termTakeover.desc', { path: workspace.root }),
     shell: t('termTakeover.shell', { host })
   }
 }
@@ -208,7 +209,7 @@ interface ShellChoices {
 
 interface TakeoverInjected {
   host: SlotEntryLike
-  index: RemoteIndex
+  roots: WorkspaceRootsIndex
   api: WorkspaceApi
   t: Translate
   sessionId: string
@@ -225,10 +226,14 @@ interface GuideProps {
   [prop: string]: unknown
 }
 
-/** 订阅某会话的远程工作区（列表异步加载完 / 新建工作区后会变）。 */
-function useWorkspace(index: RemoteIndex, sessionId: string): RemoteWorkspaceView | undefined {
-  const subscribe = useCallback((l: () => void) => index.subscribe(l), [index])
-  return useSyncExternalStore(subscribe, () => index.bySession(sessionId), () => index.bySession(sessionId))
+/** 订阅某会话的工作区根（宿主 workspaceRoots 异步拉取完 / 换了根后会变），只取远程工作区。 */
+function useWorkspace(roots: WorkspaceRootsIndex, sessionId: string): WorkspaceRootView | undefined {
+  const subscribe = useCallback((l: () => void) => roots.subscribe(l), [roots])
+  const view = useSyncExternalStore(subscribe, () => roots.rootOf(sessionId), () => roots.rootOf(sessionId))
+  useEffect(() => {
+    void roots.refresh(sessionId)
+  }, [roots, sessionId])
+  return useMemo(() => (view === undefined || view.remoteHost === undefined ? undefined : view), [view])
 }
 
 function useHostLabel(api: WorkspaceApi, hostId: string | undefined): string | undefined {
@@ -251,8 +256,8 @@ function useHostLabel(api: WorkspaceApi, hostId: string | undefined): string | u
 export function TerminalGuideOverride(props: GuideProps) {
   const { dshws, ...rest } = props
   const Host = dshws.host.component as unknown as ComponentType<Record<string, unknown>>
-  const workspace = useWorkspace(dshws.index, dshws.sessionId)
-  const hostLabel = useHostLabel(dshws.api, workspace?.hostId)
+  const workspace = useWorkspace(dshws.roots, dshws.sessionId)
+  const hostLabel = useHostLabel(dshws.api, workspace?.remoteHost)
   const route = terminalRoute(true, workspace)
   const copy = route.kind === 'ssh' ? sshGuideCopy(dshws.t, route.workspace, hostLabel) : undefined
   const shellName = copy?.shell
@@ -298,7 +303,7 @@ export function TerminalGuideOverride(props: GuideProps) {
 interface TerminalTakeoverDeps {
   t: Translate
   api: WorkspaceApi
-  index: RemoteIndex
+  roots: WorkspaceRootsIndex
 }
 
 /**
@@ -328,7 +333,7 @@ export function registerTerminalTakeover(ctx: ClientContext, deps: TerminalTakeo
       const inject = (...args: unknown[]): Record<string, unknown> => {
         const sessionId = typeof args[0] === 'string' ? args[0] : ''
         const face = host.inject?.(...args) ?? {}
-        return { ...face, dshws: { host, index: deps.index, api: deps.api, t: deps.t, sessionId } satisfies TakeoverInjected }
+        return { ...face, dshws: { host, roots: deps.roots, api: deps.api, t: deps.t, sessionId } satisfies TakeoverInjected }
       }
       off = ctx.slots.register(
         { name: GUIDE_ENTRY_SLOT, key: HOST_TERMINAL_PROVIDER, priority: TAKEOVER_PRIORITY, locale: host.locale ?? HOST_TERMINAL_LOCALE, inject: inject as never },

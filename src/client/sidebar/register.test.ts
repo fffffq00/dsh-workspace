@@ -1,5 +1,5 @@
 /*
- * @Description: 右侧栏注册测试（假注册表）—— 三种类型、文件地址按会话认领、单项失败不连累其他
+ * @Description: 右侧栏注册测试（假注册表）—— 三种类型、URI 认领、单项失败不连累其他
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/client/sidebar/register.test.ts
  */
@@ -12,11 +12,16 @@ vi.mock('./RemoteFilesTab.js', () => ({ RemoteFilesTab: () => null }))
 vi.mock('./RemoteFileTab.js', () => ({ RemoteFileTab: () => null }))
 vi.mock('./GitTab.js', () => ({ GitTab: () => null }))
 import { registerConversationTabs, registerRemoteSidebar } from './register.js'
-import { RemoteIndex } from './remote-index.js'
+import { WorkspaceRootsIndex } from '../workspace/roots-index.js'
 import { DETAIL_MIN_WIDTH, LIST_MIN_WIDTH, clampListWidth, defaultListWidth, isWide } from './Split.js'
-import { sessionFileAddress } from './remote-index.js'
+import type { WorkspaceRootsOutput, WorkspaceRootView } from '../../wire/root-view.js'
+import { encodePathUri } from '../../wire/path-uri.js'
 
-const ws = { localPath: 'C:\\ph\\app', hostId: 'h1', remotePath: '/srv/app', title: 'app' }
+const ws: WorkspaceRootView = { localPath: 'C:\\ph\\app', hostKey: 'h1', remoteHost: 'h1', root: '/srv/app', title: 'app' }
+const localWs: WorkspaceRootView = { localPath: 'C:\\DshChat', hostKey: 'local', root: '/C:/DshChat', title: 'DshChat' }
+
+/** 会话 → 根（宿主 workspaceRoots 的替身）。 */
+const ROOTS: Record<string, WorkspaceRootView | null> = { remote: ws, local: localWs, none: null }
 
 function fakeCtx(options: { failKind?: string } = {}) {
   const registered: Array<{ id: string; kind: string; patterns?: readonly string[]; canOpen?: (a: string) => boolean; multiple?: boolean; guide?: unknown[] }> = []
@@ -31,12 +36,7 @@ function fakeCtx(options: { failKind?: string } = {}) {
   }
   const services: Record<string, unknown> = {
     sidebarRightTabs: tabs,
-    sessions: {
-      list: {
-        getSnapshot: () => ({ byId: { remote: { cwd: 'C:\\ph\\app' }, local: { cwd: 'C:\\DshChat' }, none: {} } }),
-        subscribe: () => () => undefined
-      }
-    }
+    sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => undefined } }
   }
   const sub = {
     get: (n: string) => services[n],
@@ -62,8 +62,20 @@ function fakeCtx(options: { failKind?: string } = {}) {
   return { ctx, registered, slots, effects }
 }
 
-const api = { call: async (m: string) => (m === 'remoteWorkspaces' ? { workspaces: [ws] } : {}) } as never
+const api = {
+  call: async (m: string, p?: { sessionId?: string }) =>
+    m === 'workspaceRoots' ? ({ root: ROOTS[p?.sessionId ?? ''] ?? null, all: [ws, localWs] } satisfies WorkspaceRootsOutput) : {}
+} as never
 const t = ((k: string) => k) as never
+
+/** 会话的根索引（宿主替身）。 */
+async function rootsFor(ids: string[]): Promise<WorkspaceRootsIndex> {
+  const roots = new WorkspaceRootsIndex({
+    call: async (_m, p) => ({ root: ROOTS[p.sessionId] ?? null, all: [ws, localWs] })
+  })
+  await Promise.all(ids.map((id) => roots.refresh(id)))
+  return roots
+}
 
 describe('registerRemoteSidebar', () => {
   it('注册文件查看器 / 远程文件 / SSH 终端，各带正文与标题插槽', async () => {
@@ -74,28 +86,26 @@ describe('registerRemoteSidebar', () => {
     expect(f.registered.find((r) => r.kind === 'dsh-workspace:ssh')?.multiple).toBe(true)
     // 任务页出现在右侧栏引导列表。
     expect(f.registered.find((r) => r.kind === 'dshws-tasks')?.guide).toHaveLength(1)
-    // 比 better-sidebar 的 'dsh-resource://file/**' 更长：同为 extension 时胜出。
-    expect(f.registered[0]?.patterns).toContain('dsh-resource://file/session/**')
+    // 只认本插件终值地址。宿主的 dsh-resource://file/… 不劫持：非工作区本地文件交还宿主原生查看器，
+    // 远程文件在到达这里之前已被 openResource 桥换算成 dsh-resource://dshws/…。
+    expect(f.registered[0]?.patterns).toEqual(['dsh-resource://dshws/**'])
     expect(f.slots.filter((s) => s.name === 'sidebar.right.pane.tab').map((s) => s.key)).toHaveLength(5)
   })
 
-  it('canOpen：远程会话与本机会话的文件都认领，解析不了的交还原处理方', async () => {
+  it('canOpen：只认本插件终值 URI，宿主 file 地址与别的协议一律放行', async () => {
     const f = fakeCtx()
     registerRemoteSidebar(f.ctx as never, t, api, () => undefined)
     await new Promise((r) => setTimeout(r, 0))
     const canOpen = f.registered[0]?.canOpen as (a: string) => boolean
-    expect(canOpen(sessionFileAddress('remote', '/srv/app/calculator/index.html'))).toBe(true)
-    // 本机会话：相对路径按 cwd 拼接、绝对路径原样 —— 都由本插件查看器打开。
-    expect(canOpen(sessionFileAddress('local', 'src/a.ts'))).toBe(true)
-    expect(canOpen(sessionFileAddress('local', 'D:/Downloads/a.pdf'))).toBe(true)
-    expect(canOpen('dsh-resource://file/absolute/D:/Downloads/a.pdf')).toBe(true)
-    // 会话根目录本身（宿主对根生成空相对路径）：本插件认领，查看器探测到目录后改开文件管理 —— 交还宿主会读空路径报「path is required」。
-    expect(canOpen(sessionFileAddress('local', ''))).toBe(true)
-    expect(canOpen('dsh-resource://file/session/local')).toBe(true)
-    // 没有 cwd 的会话里的相对路径：交还宿主。
-    expect(canOpen(sessionFileAddress('none', 'a.ts'))).toBe(false)
-    // 远程会话里的非工作区 Windows 路径不认领（原修复点）。
-    expect(canOpen(sessionFileAddress('remote', 'D:/elsewhere/a.ts'))).toBe(false)
+    expect(canOpen(encodePathUri('h1', '/srv/app/calculator/index.html'))).toBe(true)
+    expect(canOpen(encodePathUri('local', '/C:/DshChat/src/a.ts'))).toBe(true)
+    expect(canOpen(encodePathUri('local', '/C:/Work/app'))).toBe(true)
+    // 宿主的 dsh-resource://file/… 不认领：那是宿主自己的地址空间（桥会在到达前先换算）。
+    expect(canOpen('dsh-resource://file/session/remote//srv/app/a.ts')).toBe(false)
+    expect(canOpen('dsh-resource://file/absolute/C:/x/a.ts')).toBe(false)
+    // 其他地址交还原处理方。
+    expect(canOpen('https://example.com')).toBe(false)
+    expect(canOpen('dsh-resource://dshws/')).toBe(false)
   })
 
   it('某一类型注册失败（如 kind 冲突）：记日志，其余照常注册', async () => {
@@ -137,21 +147,16 @@ describe('标签开关（侧边栏管理页）', () => {
     setSidebarPrefs(mergeSidebarPrefs(getSidebarPrefs(), { tabs: { files: false } }))
     expect(live.has('dsh-workspace:remote-files')).toBe(false)
     const canOpen = f.registered[0]?.canOpen as (a: string) => boolean
-    expect(canOpen(sessionFileAddress('remote', '/srv/app/a.ts'))).toBe(true)
+    expect(canOpen(encodePathUri('h1', '/srv/app/a.ts'))).toBe(true)
     setSidebarPrefs(mergeSidebarPrefs(getSidebarPrefs(), { tabs: { viewer: false } }))
-    expect(canOpen(sessionFileAddress('remote', '/srv/app/a.ts'))).toBe(false)
+    expect(canOpen(encodePathUri('h1', '/srv/app/a.ts'))).toBe(false)
   })
 
   it('会话顶部的「文件管理」「Git 仓库」跟随同一开关', async () => {
     const live = new Set<string>()
     const current = { getSnapshot: () => ({ key: 'remote' }), subscribe: () => () => undefined }
     const ctx = {
-      get: (n: string) =>
-        n === 'uiSession'
-          ? { adapter: { current } }
-          : n === 'sessions'
-            ? { list: { getSnapshot: () => ({ byId: { remote: { cwd: 'C:\\ph\\app' } } }), subscribe: () => () => undefined } }
-            : undefined,
+      get: (n: string) => (n === 'uiSession' ? { adapter: { current } } : undefined),
       slots: {
         inject: (_n: string, f: () => () => void) => f(),
         register: (o: { id: string }) => {
@@ -160,9 +165,8 @@ describe('标签开关（侧边栏管理页）', () => {
         }
       }
     }
-    const index = new RemoteIndex(async () => [ws], () => ctx.get('sessions') as never)
-    await index.refresh()
-    const off = registerConversationTabs(ctx as never, { t, api, index, openResource: () => undefined }, () => undefined)
+    const roots = await rootsFor(['remote'])
+    const off = registerConversationTabs(ctx as never, { t, api, roots, openResource: () => undefined, resolveAddress: async () => undefined }, () => undefined)
     expect(live.size).toBe(2)
     setSidebarPrefs(mergeSidebarPrefs(getSidebarPrefs(), { tabs: { git: false } }))
     expect([...live]).toEqual(['dsh-workspace-remote-files'])
@@ -180,12 +184,7 @@ describe('会话顶部标签（方案 A：跟随当前会话动态注册）', ()
     const current = { getSnapshot: () => ({ key }), subscribe: (l: () => void) => (listeners.add(l), () => listeners.delete(l)) }
     const live = new Set<string>()
     const ctx = {
-      get: (n: string) =>
-        n === 'uiSession'
-          ? { adapter: { current } }
-          : n === 'sessions'
-            ? { list: { getSnapshot: () => ({ byId: { remote: { cwd: 'C:\\ph\\app' }, local: { cwd: 'C:\\DshChat' }, none: {} } }), subscribe: () => () => undefined } }
-            : undefined,
+      get: (n: string) => (n === 'uiSession' ? { adapter: { current } } : undefined),
       slots: {
         inject: (_n: string, f: () => () => void) => f(),
         register: (o: { id: string }) => {
@@ -194,9 +193,8 @@ describe('会话顶部标签（方案 A：跟随当前会话动态注册）', ()
         }
       }
     }
-    const index = new RemoteIndex(async () => [ws], () => ctx.get('sessions') as never)
-    await index.refresh()
-    const off = registerConversationTabs(ctx as never, { t, api, index, openResource: () => undefined }, () => undefined)
+    const roots = await rootsFor(['remote', 'local', 'none'])
+    const off = registerConversationTabs(ctx as never, { t, api, roots, openResource: () => undefined, resolveAddress: async () => undefined }, () => undefined)
     expect([...live]).toEqual([])
     key = 'remote'
     for (const l of listeners) l()
@@ -215,10 +213,10 @@ describe('会话顶部标签（方案 A：跟随当前会话动态注册）', ()
     expect(live.size).toBe(0)
   })
 
-  it('宿主没有 uiSession：跳过并记日志，不抛错', () => {
+  it('宿主没有 uiSession：跳过并记日志，不抛错', async () => {
     const logs: string[] = []
-    const index = new RemoteIndex(async () => [], () => undefined)
-    registerConversationTabs({ get: () => undefined } as never, { t, api, index, openResource: () => undefined }, (m) => logs.push(m))
+    const roots = await rootsFor([])
+    registerConversationTabs({ get: () => undefined } as never, { t, api, roots, openResource: () => undefined, resolveAddress: async () => undefined }, (m) => logs.push(m))
     expect(logs[0]).toMatch(/uiSession/)
   })
 })
@@ -253,9 +251,8 @@ describe('会话顶部标签：uiSession 晚于插件就绪', () => {
     const live = new Set<string>()
     let pending: ((sub: { get(n: string): unknown; effect(f: () => () => void): void }) => void) | undefined
     const disposers: Array<() => void> = []
-    const sessions = { list: { getSnapshot: () => ({ byId: { remote: { cwd: 'C:\\ph\\app' } } }), subscribe: () => () => undefined } }
     const ctx = {
-      get: (n: string) => (n === 'sessions' ? sessions : undefined),
+      get: () => undefined,
       inject: (deps: string[], cb: typeof pending) => {
         expect(deps).toEqual(['uiSession'])
         pending = cb
@@ -269,9 +266,8 @@ describe('会话顶部标签：uiSession 晚于插件就绪', () => {
         }
       }
     }
-    const index = new RemoteIndex(async () => [ws], () => sessions as never)
-    await index.refresh()
-    registerConversationTabs(ctx as never, { t, api, index, openResource: () => undefined }, () => undefined)
+    const roots = await rootsFor(['remote'])
+    registerConversationTabs(ctx as never, { t, api, roots, openResource: () => undefined, resolveAddress: async () => undefined }, () => undefined)
     expect(live.size).toBe(0) // 服务还没来
     pending?.({ get: () => ({ adapter: { current } }), effect: (f) => void disposers.push(f()) })
     expect([...live].sort()).toEqual(['dsh-workspace-remote-files', 'dsh-workspace-remote-git'])

@@ -17,7 +17,8 @@ import { openSheet, primeSessionCwd, SheetHost } from '../sheet/index.js'
 import { ApprovalCard, ChatEntry } from '../chat/Messages.js'
 import { Composer, type CatalogModel, type ModelCatalog, type OutgoingPrompt } from '../chat/Composer.js'
 import { useKeyboardInset } from '../chat/keyboard.js'
-import { resolvePath, type FileRef } from '../chat/links.js'
+import type { FileRef } from '../chat/links.js'
+import { sessionFileAddress } from '../../workspace/resource-address.js'
 import { toolSummary } from '../chat/tool-summary.js'
 import { Icon } from '../icons.js'
 
@@ -142,7 +143,8 @@ export function Session({ sessionId }: { sessionId: string }) {
 
   // ------------------------------------------------ 文件链接
   const openFile = useCallback(
-    (ref: FileRef) => openSheet({ tab: 'files', path: resolvePath(ref.path, cwd), ...(ref.line !== undefined ? { line: ref.line } : {}) }),
+    // 文件引用 → 宿主会话范围地址（构造走 resource-address.ts，解析一律由宿主完成）。
+    (ref: FileRef) => openSheet({ tab: 'files', path: sessionFileAddress(sessionId, ref.path), ...(ref.line !== undefined ? { line: ref.line } : {}) }),
     [cwd]
   )
   const onListClick = (e: MouseEvent): void => {

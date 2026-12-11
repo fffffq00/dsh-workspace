@@ -3,6 +3,9 @@
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/client/sidebar/RemoteFilesTab.tsx
  *
+ * 根目录与 hostId 只有一个来源：宿主 RPC workspaceRoots({ sessionId })（会话变化时重新拉取）。
+ * 浏览器不推导工作区、不拼路径（见 .docs/远程工作区/路径唯一事实来源.md）。
+ *
  * 文件树增强（方案 3.4）：
  * - 文件名搜索（sftpSearch：远程 find / 本机遍历），结果点文件打开、点目录在树中定位；
  * - 自动刷新：每 3 秒批量取展开目录的 mtime（sftpDirStamps），变了的目录静默重载；页面隐藏 / 标签不可见时暂停，偏好 autoRefresh 可关；
@@ -14,13 +17,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as Re
 import type { RemoteEntry, SearchResult } from '../../wire/dto.js'
 import type { GitStatus } from '../../git/parse.js'
 import { DIR_STAMPS_MAX } from '../../wire/open-with.js'
-import { displayPath, localSessionAddress, revealPlan, sessionFileAddress } from './remote-index.js'
-import { RemoteFileViewer, type SidebarBodyProps } from './RemoteFileTab.js'
+import { encodePathUri } from '../../wire/path-uri.js'
+import { displayPath, rpcHostIdOf, toLocalPosix } from '../workspace/root-view.js'
+import { relativeTo, revealPlan } from '../workspace/tree-plan.js'
+import { RemoteFileViewer } from './RemoteFileView.js'
+import type { SidebarBodyProps } from './RemoteFileTab.js'
 import { Split } from './Split.js'
 import { NOTE_HEIGHT, ROW_HEIGHT, VirtualList } from './VirtualList.js'
 import { isOutdatedHostError, useLocalSupport } from './host-support.js'
 import { RenameInput, useRemoteFileMenu } from './file-menu.js'
-import { relativeTo, showFloat } from './ContextMenu.js'
+import { showFloat } from './ContextMenu.js'
 import { EmptyState, FileIcon, IconButton, IconChevron, IconClose, IconEye, IconFile, IconFolder, IconRefresh, IconSearch } from './ui.js'
 import { EMPTY_SELECTION, clickSelect, pruneSelection, type TreeSelection } from './tree-select.js'
 import { NO_DECORATIONS, buildDecorations, sameDecorations, type GitDecorations, type GitMark } from './git-decor.js'
@@ -47,15 +53,21 @@ function parentOf(p: string): string {
 }
 
 export function RemoteFilesTab(props: SidebarBodyProps) {
-  const { t, api, index, sessionId } = props
+  const { t, api, roots, sessionId } = props
   const [, setVersion] = useState(0)
-  useEffect(() => index.subscribe(() => setVersion((v) => v + 1)), [index])
-  const workspace = index.workspaceFor(sessionId)
+  useEffect(() => roots.subscribe(() => setVersion((v) => v + 1)), [roots])
+  // 会话列表变化时（新建工作区、切换会话）重新向宿主要根；组件只查表，不推导。
+  useEffect(() => {
+    void roots.refresh(sessionId)
+  }, [roots, sessionId])
+  const view = roots.rootOf(sessionId)
+  const local = view !== undefined && view.remoteHost === undefined
   // 升级后只刷新了页面、宿主端还是旧版：本地会话直接提示重启，而不是报「主机不存在：local:…」。
-  const support = useLocalSupport(api, workspace?.local === true)
-  // 依赖用字符串而不是 workspace 对象：对象换了但内容没变时不重载。
-  const hostId = workspace?.hostId
-  const root = workspace?.remotePath
+  const support = useLocalSupport(api, local)
+  const title = view?.title ?? ''
+  // 依赖用字符串而不是对象：对象换了但内容没变时不重载。
+  const hostId = view === undefined ? undefined : rpcHostIdOf(view, sessionId)
+  const root = view?.root
   const prefs = useSidebarPrefs()
   const narrow = useNarrow()
   const [dirs, setDirs] = useState<Record<string, DirState>>({})
@@ -96,12 +108,10 @@ export function RemoteFilesTab(props: SidebarBodyProps) {
   const openFile = (path: string): void => {
     // 用户自己点开文件后，定位高亮就不再有意义（否则会同时出现两个高亮行）。
     setFocus(null)
-    // 本地文件也用会话范围地址（与宿主聊天里的文件链接同一写法，见 localSessionAddress）：
-    // 由本插件的查看器认领；旧的 absolute 地址在卸载 better-sidebar 后曾无人认领。
-    if (!wideRef.current && props.useTabInfo !== undefined) {
-      props.openResource(workspace?.local === true ? localSessionAddress(sessionId, index.sessionCwd(sessionId), path) : sessionFileAddress(sessionId, path))
-    }
-    else setSelected(path)
+    // 树的根由宿主给出：直接拼成资源 URI 交给宿主，不在浏览器侧做任何路径解析。
+    if (!wideRef.current && props.useTabInfo !== undefined && view !== undefined) {
+      props.openResource(encodePathUri(view.hostKey, path))
+    } else setSelected(path)
   }
 
   const loadDir = useCallback(
@@ -128,7 +138,7 @@ export function RemoteFilesTab(props: SidebarBodyProps) {
       if (root === undefined) return false
       const plan = revealPlan(root, target)
       if (plan === undefined) return false
-      // 用规范化后的定位路径（plan.target）：链接里的 ..、重复斜杠、盘符大小写都会让原样字符串对不上树里的行。
+      // 用规范化后的定位路径（plan.target）：重复斜杠、盘符大小写都会让原样字符串对不上树里的行。
       const list = expandSelf ? [...plan.dirs, plan.target] : plan.dirs
       setExpanded((cur) => new Set([...cur, ...list]))
       for (const dir of [root, ...list]) void loadDir(dir)
@@ -301,7 +311,7 @@ export function RemoteFilesTab(props: SidebarBodyProps) {
     }
   })
 
-  if (workspace === undefined || root === undefined) {
+  if (view === undefined || root === undefined || hostId === undefined) {
     return <div className="dshws-side-note">{t('side.noWorkspace')}</div>
   }
   if (support === 'outdated') return <div className="dshws-side-note" data-tone="error">{t('side.localNeedsRestart')}</div>
@@ -507,8 +517,8 @@ export function RemoteFilesTab(props: SidebarBodyProps) {
     >
       <div className="dshws-toolbar">
         <IconFolder open />
-        <span className="dshws-toolbar-title" title={`${workspace.title}: ${displayPath(root)}`}>
-          {workspace.title}
+        <span className="dshws-toolbar-title" title={`${title}: ${displayPath(root)}`}>
+          {title}
         </span>
         <IconButton title={t('side.search')} active={search.open} onClick={() => setSearch((s) => ({ open: !s.open, query: s.query }))}>
           <IconSearch />
@@ -576,7 +586,7 @@ export function RemoteFilesTab(props: SidebarBodyProps) {
             onContextMenu={menu.openForRoot}
             footer={rootEmpty ? <EmptyState text={t('add.emptyDir')} /> : undefined}
           />
-          {dropDir !== null ? <div className="dshws-drop-hint">{t('files.dropHere', { dir: relativeTo(root, dropDir) === '.' ? workspace.title : relativeTo(root, dropDir) })}</div> : null}
+          {dropDir !== null ? <div className="dshws-drop-hint">{t('files.dropHere', { dir: relativeTo(root, dropDir) === '.' ? title : relativeTo(root, dropDir) })}</div> : null}
         </div>
       )}
       {menu.node}
@@ -598,10 +608,10 @@ export function RemoteFilesTab(props: SidebarBodyProps) {
             key={selected}
             t={t}
             api={api}
-            hostId={workspace.hostId}
+            hostId={hostId}
             remotePath={selected}
-            workspaceTitle={workspace.title}
-            workspaceRoot={workspace.remotePath}
+            workspaceTitle={title}
+            workspaceRoot={root}
             onClose={() => setSelected(null)}
           />
         )
@@ -609,3 +619,4 @@ export function RemoteFilesTab(props: SidebarBodyProps) {
     />
   )
 }
+

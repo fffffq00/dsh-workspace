@@ -15,7 +15,8 @@ import type { AgentBackend, RemoteStat, RunResult } from './backend.js'
 import { sq, versionOf } from './backend.js'
 import type { PreimageStore } from './preimages.js'
 import { REMOTE_JOB_DIR, startRemoteJob, type JobRegistryLike } from './remote-jobs.js'
-import { relativeToRoot, toRemotePath, type RemoteBinding } from '../workspace/bindings.js'
+import { relativeToRoot, type RemoteBinding } from '../workspace/bindings.js'
+import { resolveWorkspacePath, workspaceRootOf } from '../workspace/path-resolver.js'
 
 // ------------------------------------------------------------------ 环境
 
@@ -87,9 +88,13 @@ function sessionIdOf(exec: ToolExec): string {
   return exec.agent?.session.id ?? 'no-session'
 }
 
-/** 解析路径；本机路径越界等错误统一成模型能理解的一句话。 */
+/**
+ * 解析路径：交给唯一解析器（workspace/path-resolver.ts），不在这里另写一套。
+ * 远程工具用的是 SSH exec 视角的根 —— 视角换算只在执行层内部发生，不进 URI / 前端。
+ */
 function resolvePath(env: RemoteToolEnv, input: string): string {
-  return toRemotePath(env.binding, input)
+  const root = workspaceRootOf(env.binding, 'exec')
+  return resolveWorkspacePath([root], root, input).absPath
 }
 
 // ------------------------------------------------------------------ 沙箱

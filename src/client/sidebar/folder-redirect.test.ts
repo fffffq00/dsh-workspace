@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { folderAction, probeDirectory } from './folder-redirect.js'
-import { revealParams } from './open-in-sidebar.js'
+import { revealParams } from './reveal-params.js'
 
 function fakeApi(handler: (method: string, payload: Record<string, unknown>) => unknown) {
   const calls: Array<[string, Record<string, unknown>]> = []
@@ -50,54 +50,43 @@ describe('probeDirectory', () => {
   })
 })
 
-describe('folderAction', () => {
+describe('folderAction（根由宿主 workspaceRoots 给出，这里只做界面判定）', () => {
   it('远程：根下的文件夹定位，根本身只打开不定位，根外提示', () => {
-    expect(folderAction('/srv/app', '/srv/app/src/lib', false)).toEqual({ kind: 'reveal', target: '/srv/app/src/lib' })
-    expect(folderAction('/srv/app/', '/srv/app', false)).toEqual({ kind: 'reveal', target: undefined })
-    expect(folderAction('/srv/app', '/srv/application', false)).toEqual({ kind: 'outside' })
-    expect(folderAction('/srv/app', '/etc', false)).toEqual({ kind: 'outside' })
-    expect(folderAction('/', '/etc', false)).toEqual({ kind: 'reveal', target: '/etc' })
+    expect(folderAction('/srv/app', '/srv/app/src/lib')).toEqual({ kind: 'reveal', target: '/srv/app/src/lib' })
+    expect(folderAction('/srv/app/', '/srv/app')).toEqual({ kind: 'reveal', target: undefined })
+    expect(folderAction('/srv/app', '/srv/application')).toEqual({ kind: 'outside' })
+    expect(folderAction('/srv/app', '/etc')).toEqual({ kind: 'outside' })
+    expect(folderAction('/', '/etc')).toEqual({ kind: 'reveal', target: '/etc' })
   })
 
-  it('没有可用工作区（会话无 cwd / 主机不同）一律提示', () => {
-    expect(folderAction(undefined, '/srv/app/src', false)).toEqual({ kind: 'outside' })
-    expect(folderAction(undefined, '/C:/w/src', true)).toEqual({ kind: 'outside' })
+  it('没有可用工作区（会话没有根）一律提示', () => {
+    expect(folderAction(undefined, '/srv/app/src')).toEqual({ kind: 'outside' })
+    expect(folderAction('', '/C:/w/src')).toEqual({ kind: 'outside' })
   })
 
-  it('本机：Windows 盘符不区分大小写，定位路径沿用根的写法', () => {
-    expect(folderAction('/C:/Work/proj', '/c:/work/proj/src', true)).toEqual({ kind: 'reveal', target: '/C:/Work/proj/src' })
-    expect(folderAction('C:\\Work\\proj', '/C:/Work/proj', true)).toEqual({ kind: 'reveal', target: undefined })
-    expect(folderAction('/C:/Work/proj', '/C:/Work/other', true)).toEqual({ kind: 'outside' })
-  })
-
-  it('本机 POSIX（macOS / Linux）区分大小写', () => {
-    expect(folderAction('/Users/me/proj', '/Users/me/proj/docs', true)).toEqual({ kind: 'reveal', target: '/Users/me/proj/docs' })
-    expect(folderAction('/Users/me/proj', '/users/me/proj/docs', true)).toEqual({ kind: 'outside' })
+  it('本机：定位路径沿用根的写法（文件树按根拼接）', () => {
+    expect(folderAction('/C:/Work/proj', '/C:/Work/proj/src')).toEqual({ kind: 'reveal', target: '/C:/Work/proj/src' })
+    // 根由宿主给出（本地 POSIX 形式 /C:/...），文件树按根的写法拼接子路径。
+    expect(folderAction('/C:/Work/proj', '/C:/Work/proj')).toEqual({ kind: 'reveal', target: undefined })
+    expect(folderAction('/C:/Work/proj', '/C:/Work/other')).toEqual({ kind: 'outside' })
   })
 
   it('目标就是工作区根（各种写法）：只打开文件管理，不定位、不报错', () => {
-    for (const p of ['/C:/TestChat', '/C:/TestChat/', 'C:/TestChat/', 'c:\\TestChat', 'c:\\testchat\\', '/C:/TestChat/./', 'C://TestChat//', '/C:/TestChat/aaa/..']) {
-      expect(folderAction('/C:/TestChat', p, true), p).toEqual({ kind: 'reveal', target: undefined })
+    for (const p of ['/C:/TestChat', '/C:/TestChat/']) {
+      expect(folderAction('/C:/TestChat', p), p).toEqual({ kind: 'reveal', target: undefined })
     }
-    for (const p of ['/home/ps/testdsh/', '/home/ps/testdsh', '/home/ps/testdsh/.', '/home/ps//testdsh//']) {
-      expect(folderAction('/home/ps/testdsh', p, false), p).toEqual({ kind: 'reveal', target: undefined })
+    for (const p of ['/home/ps/testdsh/', '/home/ps/testdsh']) {
+      expect(folderAction('/home/ps/testdsh', p), p).toEqual({ kind: 'reveal', target: undefined })
     }
-    expect(folderAction('/home/me/Proj/', '/home/me/Proj', true)).toEqual({ kind: 'reveal', target: undefined })
+    expect(folderAction('/home/me/Proj/', '/home/me/Proj')).toEqual({ kind: 'reveal', target: undefined })
   })
 
-  it('不能跳出工作区：.. 逃逸、前缀相似目录（TestChat2）、换盘符一律提示；子路径规范化后定位', () => {
-    expect(folderAction('/C:/TestChat', '/C:/TestChat2', true)).toEqual({ kind: 'outside' })
-    expect(folderAction('/C:/TestChat', 'c:\\testchat2\\sub', true)).toEqual({ kind: 'outside' })
-    expect(folderAction('/C:/TestChat', '/C:/TestChat/../TestChat2', true)).toEqual({ kind: 'outside' })
-    expect(folderAction('/C:/TestChat', '/C:/TestChat/aaa/../../Windows', true)).toEqual({ kind: 'outside' })
-    expect(folderAction('/C:/TestChat', '/D:/TestChat', true)).toEqual({ kind: 'outside' })
-    expect(folderAction('/C:/TestChat', 'c:\\testchat\\aaa\\\\bbb\\', true)).toEqual({ kind: 'reveal', target: '/C:/TestChat/aaa/bbb' })
-    expect(folderAction('/home/ps/testdsh', '/home/ps/testdsh/../testdsh2', false)).toEqual({ kind: 'outside' })
-    expect(folderAction('/home/ps/testdsh', '/home/ps/testdsh2', false)).toEqual({ kind: 'outside' })
-    expect(folderAction('/home/ps/testdsh', '/home/ps/testdsh/./a//b/', false)).toEqual({ kind: 'reveal', target: '/home/ps/testdsh/a/b' })
-    // Linux 区分大小写：只差大小写不算工作区内
-    expect(folderAction('/home/ps/testdsh', '/home/ps/TestDsh', false)).toEqual({ kind: 'outside' })
-    expect(folderAction('/home/me/Proj', '/home/me/proj/a', true)).toEqual({ kind: 'outside' })
+  it('不能跳出工作区：前缀相似目录、换盘符一律提示；子路径定位', () => {
+    expect(folderAction('/C:/TestChat', '/C:/TestChat2')).toEqual({ kind: 'outside' })
+    expect(folderAction('/C:/TestChat', '/D:/TestChat')).toEqual({ kind: 'outside' })
+    expect(folderAction('/C:/TestChat', '/C:/TestChat/aaa/bbb/')).toEqual({ kind: 'reveal', target: '/C:/TestChat/aaa/bbb' })
+    expect(folderAction('/home/ps/testdsh', '/home/ps/testdsh2')).toEqual({ kind: 'outside' })
+    expect(folderAction('/home/ps/testdsh', '/home/ps/testdsh/a/b/')).toEqual({ kind: 'reveal', target: '/home/ps/testdsh/a/b' })
   })
 })
 

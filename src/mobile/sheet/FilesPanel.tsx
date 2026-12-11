@@ -4,16 +4,19 @@
  * @Date: 2026-11-19 15:50:00
  * @FilePath: /dsh-workspace/src/mobile/sheet/FilesPanel.tsx
  *
- * openSheet({tab:'files', path, line})：path 可为相对路径（相对会话 cwd）或绝对路径，
- * 解析规则与桌面查看器一致（RemoteFileTab 的 viewerTargetOf）：远程工作区 → SFTP；本机 → 工作区内可写、工作区外只读。
+ * openSheet({tab:'files', path, line})：path 可以是资源 URI（dsh-resource://dshws/…）或绝对路径。
+ * URI 直接用（viewerTargetOf）；绝对路径用宿主给的工作区根（workspaceRoots）换算成 URI —— 移动端不拼路径。
  * 目录树在窄屏下点文件会在树内整页打开查看器（✕ 返回），不需要这里接管。
  */
 import { useEffect, useState } from 'react'
 import { LOCAL_ANY_HOST } from '../../wire/contract.js'
 import { RemoteFilesTab } from '../../client/sidebar/RemoteFilesTab.js'
-import { RemoteFileViewer, type FileNav } from '../../client/sidebar/RemoteFileTab.js'
-import { LOCAL_HOST_PREFIX, isInsideLocal, sessionFileAddress, toLocalPosix, type RemoteIndex } from '../../client/sidebar/remote-index.js'
-import { api, index, t, useWorkspaceReady } from './env.js'
+import { RemoteFileViewer } from '../../client/sidebar/RemoteFileView.js'
+import { viewerTargetOf, type FileNav } from '../../client/sidebar/remote-file-tab.js'
+import { encodePathUri, parsePathUri } from '../../wire/path-uri.js'
+import { absoluteOf } from '../../client/workspace/root-view.js'
+import type { WorkspaceRootsIndex } from '../../client/workspace/roots-index.js'
+import { api, resolver, roots, t, useWorkspaceReady } from './env.js'
 import type { PanelProps } from './panel.js'
 import { Icon } from '../icons.js'
 
@@ -24,28 +27,24 @@ export interface FileTarget {
   root: string
 }
 
-function baseName(p: string): string {
-  const s = p.replace(/[\\/]+$/, '')
-  return s.slice(Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\')) + 1) || s
+/**
+ * 会话里的输入 → 资源 URI：本来就是 URI 的原样返回；绝对路径用宿主给的根换算；相对路径返回 undefined（不拼路径）。
+ */
+export function uriFor(idx: WorkspaceRootsIndex, sessionId: string, input: string): string | undefined {
+  if (parsePathUri(input) !== undefined) return input
+  const root = idx.rootOf(sessionId)
+  if (root === undefined) return undefined
+  const abs = absoluteOf(root, input)
+  return abs === undefined ? undefined : encodePathUri(root.hostKey, abs)
 }
 
-/** 会话里的路径（相对 cwd 或绝对）→ 查看器目标；解析不了返回 undefined。 */
-export function fileTargetOf(idx: RemoteIndex, sessionId: string, input: string): FileTarget | undefined {
-  const address = sessionFileAddress(sessionId, input.replace(/\\/g, '/'))
-  const remote = idx.resolveAddress(address)
-  if (remote !== undefined) {
-    return { hostId: remote.workspace.hostId, path: remote.remotePath, title: remote.workspace.title, root: remote.workspace.remotePath }
-  }
-  const local = idx.resolveLocalAddress(address)
-  if (local === undefined) return undefined
-  const cwd = local.cwd
-  const inside = cwd !== undefined && idx.bySession(sessionId) === undefined && isInsideLocal(cwd, local.path)
-  return {
-    hostId: inside ? `${LOCAL_HOST_PREFIX}${sessionId}` : LOCAL_ANY_HOST,
-    path: local.path,
-    title: inside ? baseName(cwd as string) : t('viewer.localFile'),
-    root: inside ? toLocalPosix(cwd as string) : local.path.slice(0, Math.max(local.path.lastIndexOf('/'), 1))
-  }
+/** 会话里的输入（URI 或绝对路径）→ 查看器目标；解析不了返回 undefined。 */
+export function fileTargetOf(idx: WorkspaceRootsIndex, sessionId: string, input: string): FileTarget | undefined {
+  const uri = uriFor(idx, sessionId, input)
+  if (uri === undefined) return undefined
+  const root = idx.rootOf(sessionId)
+  const target = viewerTargetOf(uri, root === undefined ? [] : [root, ...idx.allOf(sessionId)], sessionId, t('viewer.localFile'))
+  return target === undefined ? undefined : { hostId: target.hostId, path: target.path, title: target.title, root: target.root }
 }
 
 interface Opened {
@@ -68,7 +67,7 @@ export default function FilesPanel(props: PanelProps) {
   if (ready !== 'ready') return <div className="m-sheet-note">{t('files.loading')}</div>
 
   if (opened !== null) {
-    const target = fileTargetOf(index, sessionId, opened.input)
+    const target = fileTargetOf(roots, sessionId, opened.input)
     return (
       <div className="m-sheet-files">
         <div className="m-sheet-crumb">
@@ -103,13 +102,14 @@ export default function FilesPanel(props: PanelProps) {
       <RemoteFilesTab
         t={t}
         api={api}
-        index={index}
+        roots={roots}
         sessionId={sessionId}
         openResource={(address) => {
           // 只在带 useTabInfo 的右侧栏窄面板里调用；H5 不传 useTabInfo，这里仅作兜底：按地址直接打开查看器。
-          const r = index.resolveAddress(address)?.remotePath ?? index.resolveLocalAddress(address)?.path
-          if (r !== undefined) setOpened({ input: r })
+          setOpened({ input: address })
         }}
+        // 宿主地址 → 本插件终值 URI：问宿主，前端不拼路径。
+        resolveAddress={(address) => resolver.resolve(address, sessionId)}
       />
     </div>
   )

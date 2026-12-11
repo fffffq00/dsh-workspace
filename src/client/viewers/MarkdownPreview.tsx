@@ -20,6 +20,7 @@ import { fallbackReader, inlineHtml, type DataReader } from '../sidebar/inline-p
 import { enhanceMarkdownBody, frontMatterHtml, renderMarkdownBody, type MarkdownExtras, type TocItem } from './markdown-render.js'
 import { loadViewerEntry } from './lazy-load.js'
 import { insertIntoComposer, quoteForChat } from './composer.js'
+import { resolveMdLink } from '../sidebar/md-link.js'
 import type { FileIO } from './io.js'
 
 interface MarkdownPreviewProps {
@@ -37,6 +38,11 @@ interface MarkdownPreviewProps {
   /** 引用出处（加入对话时附在引文后）。 */
   source: string
   nonce: number
+  /**
+   * 打开 Markdown 链接指向的文件（相对路径已按当前文件所在目录解析成绝对路径）。
+   * 不传时相对链接不拦截（保持旧行为：沙箱内不导航）。
+   */
+  openLink?(absPath: string): void
 }
 
 const extras = (): Promise<MarkdownExtras> => loadViewerEntry('markdown-extras')
@@ -157,14 +163,21 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
       }
       const a = target?.closest?.('a[href]') as HTMLAnchorElement | null | undefined
       if (a === null || a === undefined) return
-      e.preventDefault()
       const href = a.getAttribute('href') ?? ''
-      if (href.startsWith('#')) {
-        doc.getElementById(decodeURIComponent(href.slice(1)))?.scrollIntoView({ block: 'start' })
-      } else if (/^https?:/i.test(href)) {
-        window.open(href, '_blank', 'noopener,noreferrer')
+      const link = resolveMdLink(href, path, root)
+      if (link.kind === 'ignore') return
+      // 沙箱 iframe 里导航会变成空白页：所有已知链接都必须先 preventDefault。
+      e.preventDefault()
+      if (link.kind === 'anchor') {
+        doc.getElementById(link.id)?.scrollIntoView({ block: 'start' })
+        return
       }
-      // 其余（相对文件链接、mailto 等）不在预览里导航：沙箱页面导航出去会变成一个空白的无脚本页。
+      if (link.kind === 'external') {
+        window.open(link.href, '_blank', 'noopener,noreferrer')
+        return
+      }
+      // 相对文件链接 / 工作区绝对路径：交给侧栏打开，不在预览里导航。
+      props.openLink?.(link.path)
     })
   }
 

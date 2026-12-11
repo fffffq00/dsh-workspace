@@ -20,6 +20,7 @@ import { buildDescriptors, ERROR_CODES, METHODS, makeCodec } from './wire/contra
 import type { SaveHostInput } from './wire/dto.js'
 import type { ShellChannel } from './terminal/registry.js'
 import { IDENTITY_VIEW, makePathView } from './ssh/path-view.js'
+import { LOCAL_HOST_KEY, encodePathUri, toLocalPosix } from './workspace/path-resolver.js'
 
 let sandbox: string
 let rt: WorkspaceRuntime
@@ -731,19 +732,34 @@ describe('添加工作区（createRemoteWorkspace / setTakeover）', () => {
     expect(() => schema?.parse({ op: 'proxy', hostKey, proxy: '' })).not.toThrow()
   })
 
-  it('presentedFile：交付卡片里的远程文件 → 远程路径；本机文件 / 非远程会话 / 无效事件 → null', async () => {
+  it('presentedFile：只读事件里已解析好的 uri（不重算路径）；没有 uri / 本机 uri / 无效事件 → null', async () => {
     const saved = await gw.saveHost(host({ auth: { kind: 'agent' } }))
     rt.files.statPath = async () => ({ type: 'dir', size: 0, mtimeMs: 0 })
     const ws = await gw.createRemoteWorkspace({ hostId: saved.id, remotePath: '/srv/app', title: 'app' })
+    const remote = (p: string): string => encodePathUri(saved.id, p)
     const events: Record<number, { target: { type: string; data: unknown }; session: { cwd?: string } }> = {
-      5: { target: { type: 'deliverables/presented', data: { turn: 1, callId: 'c', files: [{ path: '/srv/app/a.png' }, { path: 'C:\\pic\\b.png' }, { path: 'docs/c.md' }] } }, session: { cwd: ws.localPath } },
-      6: { target: { type: 'deliverables/presented', data: { turn: 1, callId: 'c', files: [{ path: '/srv/app/a.png' }] } }, session: { cwd: sandbox } },
-      7: { target: { type: 'tool/result', data: {} }, session: { cwd: ws.localPath } },
-      // 工作区根以外：带远程标记的是远程文件；没有标记的（macOS / Linux 上交还宿主的本机文件）不是。
-      9: {
-        target: { type: 'deliverables/presented', data: { turn: 2, callId: 'c', files: [{ path: '/tmp/report.md', remoteHost: saved.id }, { path: '/Users/me/pic.png' }] } },
+      5: {
+        target: {
+          type: 'deliverables/presented',
+          data: {
+            turn: 1,
+            callId: 'c',
+            files: [
+              { path: '/srv/app/a.png', uri: remote('/srv/app/a.png') },
+              // 本机文件（宿主原实现写的）：没有 uri。
+              { path: 'C:\\pic\\b.png' },
+              // 工作区根以外的远程文件照样认（uri 就是终值）。
+              { path: '/tmp/report.md', uri: remote('/tmp/report.md') },
+              // 本机工作区的文件：uri 是 local，交还宿主。
+              { path: '/Users/me/pic.png', uri: encodePathUri(LOCAL_HOST_KEY, '/Users/me/pic.png') },
+              // 不是本插件的 URI（旧格式）：不解析。
+              { path: '/srv/app/old.md', uri: 'dsh-resource://file/session/s/old.md' }
+            ]
+          }
+        },
         session: { cwd: ws.localPath }
       },
+      7: { target: { type: 'tool/result', data: {} }, session: { cwd: ws.localPath } },
       // 与宿主 isPresentedData 一致：turn 无效的事件不认。
       10: { target: { type: 'deliverables/presented', data: { turn: 0, callId: 'c', files: [{ path: '/srv/app/a.png' }] } }, session: { cwd: ws.localPath } }
     }
@@ -757,18 +773,134 @@ describe('添加工作区（createRemoteWorkspace / setTakeover）', () => {
       }
     })
     const g = new WorkspaceGateway(ctx, rt)
-    expect(await g.presentedFile({ sessionId: 's', seq: 5, index: 0 })).toEqual({ remote: { hostId: saved.id, remotePath: '/srv/app/a.png' } })
+    const a = remote('/srv/app/a.png')
+    expect(await g.presentedFile({ sessionId: 's', seq: 5, index: 0 })).toEqual({ remote: { hostId: saved.id, remotePath: '/srv/app/a.png', uri: a } })
     expect(await g.presentedFile({ sessionId: 's', seq: 5, index: 1 })).toEqual({ remote: null })
-    expect(await g.presentedFile({ sessionId: 's', seq: 5, index: 2 })).toEqual({ remote: { hostId: saved.id, remotePath: '/srv/app/docs/c.md' } })
+    expect(await g.presentedFile({ sessionId: 's', seq: 5, index: 2 })).toEqual({ remote: { hostId: saved.id, remotePath: '/tmp/report.md', uri: remote('/tmp/report.md') } })
+    expect(await g.presentedFile({ sessionId: 's', seq: 5, index: 3 })).toEqual({ remote: null })
+    expect(await g.presentedFile({ sessionId: 's', seq: 5, index: 4 })).toEqual({ remote: null })
     expect(await g.presentedFile({ sessionId: 's', seq: 5, index: 9 })).toEqual({ remote: null })
-    expect(await g.presentedFile({ sessionId: 's', seq: 6, index: 0 })).toEqual({ remote: null })
     expect(await g.presentedFile({ sessionId: 's', seq: 7, index: 0 })).toEqual({ remote: null })
-    expect(await g.presentedFile({ sessionId: 's', seq: 9, index: 0 })).toEqual({ remote: { hostId: saved.id, remotePath: '/tmp/report.md' } })
-    expect(await g.presentedFile({ sessionId: 's', seq: 9, index: 1 })).toEqual({ remote: null })
     expect(await g.presentedFile({ sessionId: 's', seq: 10, index: 0 })).toEqual({ remote: null })
     await expectCode(g.presentedFile({ sessionId: 's', seq: 8, index: 0 }), ERROR_CODES.failed)
     // 宿主没有 sessionQuery（旧版）：返回 null，浏览器交还宿主处理。
     expect(await gw.presentedFile({ sessionId: 's', seq: 5, index: 0 })).toEqual({ remote: null })
+  })
+
+it('resolveResource：宿主 dsh-resource:// 地址 → dshws:// 终值（会话相对占位目录换算，前端不拼路径）', async () => {
+    const saved = await gw.saveHost(host({ auth: { kind: 'agent' } }))
+    rt.files.statPath = async () => ({ type: 'dir', size: 0, mtimeMs: 0 })
+    const ws = await gw.createRemoteWorkspace({ hostId: saved.id, remotePath: '/srv/app', title: 'app' })
+    const localDir = mkdtempSync(path.join(tmpdir(), 'dshws-gw-res-'))
+    rt.host.sessions = {
+      get: (id) => (id === 'r1' ? { header: { cwd: ws.localPath } } : id === 'l1' ? { header: { cwd: localDir } } : undefined)
+    }
+    try {
+      const remote = (p: string): string => encodePathUri(saved.id, p)
+      // 会话范围：路径相对占位目录（= 工作区根），换成远程绝对路径。
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/session/r1/docs/a.md' })).toEqual({ uri: remote('/srv/app/docs/a.md') })
+      // 空相对路径 = 工作区根本身。
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/session/r1/' })).toEqual({ uri: remote('/srv/app') })
+      // 中文 / 空格 / # ? 编码后仍然解析正确。
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/session/r1/%E6%96%87%E6%A1%A3/a%20b.md' })).toEqual({
+        uri: remote('/srv/app/文档/a b.md')
+      })
+      // 会话范围 + 绝对路径（聊天里打开远程文件就是这种）：原样当远程绝对路径，不拼到占位目录上。
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/session/r1//srv/app/docs/b.md' })).toEqual({
+        uri: remote('/srv/app/docs/b.md')
+      })
+      // 会话范围 + 显式 sessionId 不一致时以地址里的会话为准。
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/session/r1/a.md', sessionId: 'l1' })).toEqual({ uri: remote('/srv/app/a.md') })
+      // absolute 范围：本机会话 → 本机 POSIX 终值（hostKey=local）。
+      const localRoot = toLocalPosix(realpathSync(localDir))
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/absolute/C:/x/a.txt', sessionId: 'l1' })).toEqual({
+        uri: encodePathUri(LOCAL_HOST_KEY, 'C:/x/a.txt')
+      })
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/session/l1/sub/a.txt' })).toEqual({
+        uri: encodePathUri(LOCAL_HOST_KEY, `${localRoot}/sub/a.txt`)
+      })
+      // 本地 Windows 盘符绝对路径：本机会话里直接用（不拼到 cwd 后面）。
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/session/l1/E:/GitHub/a.ts' })).toEqual({
+        uri: encodePathUri(LOCAL_HOST_KEY, '/E:/GitHub/a.ts')
+      })
+      // 本地相对路径：拼到会话 cwd（本地 POSIX 形式）后面。
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/session/l1/src/a.ts' })).toEqual({
+        uri: encodePathUri(LOCAL_HOST_KEY, localRoot + '/src/a.ts')
+      })
+      // 路径里的 # ? 空格：编解码往返后仍是同一个文件。
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/session/r1/a%23b%20c%3Fd.md' })).toEqual({
+        uri: remote('/srv/app/a#b c?d.md')
+      })
+      // 交付卡片实际给出的形态：absolute 范围 + Windows 占位目录（宿主 fileAddressFor 拼出来的）。
+      // 必须按「占位目录路径属于哪个工作区」换算成该工作区的 (hostKey, 远程绝对路径)，不能当成本机文件。
+      const placeholder = toLocalPosix(realpathSync(ws.localPath)).replace(/^\//, '')
+      expect(await gw.resolveResource({ address: `dsh-resource://file/absolute/${placeholder}/docs/a.md`, sessionId: 'r1' })).toEqual({
+        uri: remote('/srv/app/docs/a.md')
+      })
+      // 不是本插件要处理的地址 / 会话不存在：返回 null，交还宿主。
+      expect(await gw.resolveResource({ address: 'dsh-resource://dshws/h1/srv/app/a.md' })).toEqual({ uri: null })
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/session/ghost/a.md' })).toEqual({ uri: null })
+      expect(await gw.resolveResource({ address: 'dsh-resource://file/absolute/C:/x/a.txt' })).toEqual({ uri: null })
+
+      // 输入校验：address 必填、未知字段拒绝。
+      const d = HOST_MANIFEST.invocations.find((x) => x.method === 'resolveResource') as {
+        parameters: Array<{ codec: { schema: { parse(v: unknown): unknown } } }>
+      }
+      const schema = d.parameters[0]!.codec.schema
+      expect(() => schema.parse({ address: 'dsh-resource://file/absolute/C:/a' })).not.toThrow()
+      expect(() => schema.parse({})).toThrow()
+      expect(() => schema.parse({ address: 'x', extra: 1 })).toThrow()
+    } finally {
+      rt.host.sessions = undefined
+      rmSync(localDir, { recursive: true, force: true })
+    }
+  })
+
+  it('workspaceRoots：远程绑定会话 → 绑定根；本机会话 → 本机 POSIX 根；会话不存在 → root=null', async () => {
+    const saved = await gw.saveHost(host({ auth: { kind: 'agent' } }))
+    rt.files.statPath = async () => ({ type: 'dir', size: 0, mtimeMs: 0 })
+    const ws = await gw.createRemoteWorkspace({ hostId: saved.id, remotePath: '/srv/app', title: 'app' })
+    const localDir = mkdtempSync(path.join(tmpdir(), 'dshws-gw-roots-'))
+    rt.host.sessions = {
+      get: (id) =>
+        id === 'r1'
+          ? { header: { cwd: ws.localPath } }
+          : id === 'r2'
+            ? // 占位目录的子目录：根仍是工作区根，不是子目录。
+              { header: { cwd: path.join(ws.localPath, 'docs') } }
+            : id === 'l1'
+              ? { header: { cwd: localDir } }
+              : undefined
+    }
+    // 冷会话：内存里没有，靠持久化记录拿 cwd。
+    rt.host.sessionPersistence = { stat: async (id) => (id === 'cold' ? { header: { cwd: localDir } } : undefined) }
+    try {
+      const remoteView = { localPath: ws.localPath, hostKey: saved.id, remoteHost: saved.id, root: '/srv/app', title: 'app' }
+      expect(await gw.workspaceRoots({ sessionId: 'r1' })).toEqual({ root: remoteView, all: [remoteView] })
+      expect(await gw.workspaceRoots({ sessionId: 'r2' })).toEqual({ root: remoteView, all: [remoteView] })
+      expect(await gw.workspaceRoots({ sessionId: 'cold' })).toMatchObject({ root: { hostKey: LOCAL_HOST_KEY, localPath: localDir } })
+
+      const localRoot = { localPath: localDir, hostKey: LOCAL_HOST_KEY, root: toLocalPosix(realpathSync(localDir)), title: path.basename(localDir) }
+      expect(await gw.workspaceRoots({ sessionId: 'l1' })).toEqual({ root: localRoot, all: [remoteView, localRoot] })
+      // 本机工作区视图不带 remoteHost（远程才有）。
+      expect('remoteHost' in localRoot).toBe(false)
+
+      // 会话不存在：root=null，all 仍给全部远程工作区。
+      expect(await gw.workspaceRoots({ sessionId: 'ghost' })).toEqual({ root: null, all: [remoteView] })
+
+      // 输入校验：sessionId 必填、未知字段拒绝。
+      const d = HOST_MANIFEST.invocations.find((x) => x.method === 'workspaceRoots') as {
+        parameters: Array<{ codec: { schema: { parse(v: unknown): unknown } } }>
+      }
+      const schema = d.parameters[0]!.codec.schema
+      expect(() => schema.parse({ sessionId: 's' })).not.toThrow()
+      expect(() => schema.parse({})).toThrow()
+      expect(() => schema.parse({ sessionId: 's', hostId: 'x' })).toThrow()
+    } finally {
+      rt.host.sessions = undefined
+      rt.host.sessionPersistence = undefined
+      rmSync(localDir, { recursive: true, force: true })
+    }
   })
 
   it('接管开关：默认开启，关闭后持久化（重建运行时仍为关闭）', async () => {

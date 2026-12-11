@@ -4,9 +4,10 @@
  * @Date: 2026-10-10 12:00:00
  * @FilePath: /dsh-workspace/src/client/viewers/io.ts
  *
- * 线上路径一律是 POSIX 形式（远程绝对路径 / 本地 POSIX 形式 /C:/x）。
- * 本机读取不分工作区内外都走 localRead / localReadData（任意路径只读）；写入只走 sftpWrite + local:<会话>，
- * 宿主按会话 cwd 推导根目录并做 realpath 防逃逸 —— 浏览器这边的「可写」判断只决定按钮显示，不是安全边界。
+ * 线上路径一律是 POSIX 形式（远程绝对路径 / 本地 POSIX 形式 /C:/x），由宿主给出的 URI 原样带过来。
+ * 远程读走 sftpRead；本机读走 localRead / localReadData（任意路径只读）—— 各只有一条路径，不互相兜底。
+ * 写入只走 sftpWrite + local:<会话>，宿主按会话 cwd 推导根目录并做 realpath 防逃逸 ——
+ * 浏览器这边的「可写」判断只决定按钮显示，不是安全边界。
  */
 import type { WorkspaceApi } from '../api.js'
 import { LOCAL_ANY_HOST } from '../../wire/contract.js'
@@ -38,29 +39,10 @@ function isLocalHost(hostId: string): boolean {
 
 export function fileIO(api: WorkspaceApi, hostId: string, path: string): FileIO {
   const local = isLocalHost(hostId)
-  const scoped = local && hostId !== LOCAL_ANY_HOST
-  /**
-   * 本机读取优先走 localRead（不限工作区）；工作区内的文件在它失败时退回旧通道 sftpRead(local:<会话>)——
-   * 插件刚升级、DSH 后台还是旧版本时（只刷新页面不会更新后台）新方法不存在，工作区内的文件至少照常能看。
-   */
-  const readText = async (p: string): Promise<ReadResult> => {
-    if (!local) return api.call('sftpRead', { hostId, path: p })
-    try {
-      return await api.call('localRead', { path: p })
-    } catch (error) {
-      if (!scoped) throw error
-      return api.call('sftpRead', { hostId, path: p })
-    }
-  }
-  const readData = async (p: string): Promise<string> => {
-    if (!local) return (await api.call('sftpReadData', { hostId, path: p })).base64
-    try {
-      return (await api.call('localReadData', { path: p })).base64
-    } catch (error) {
-      if (!scoped) throw error
-      return (await api.call('sftpReadData', { hostId, path: p })).base64
-    }
-  }
+  /** 本机读取只有一条路：localRead / localReadData（不限工作区）。远程只有 sftpRead / sftpReadData。 */
+  const readText = async (p: string): Promise<ReadResult> => (local ? api.call('localRead', { path: p }) : api.call('sftpRead', { hostId, path: p }))
+  const readData = async (p: string): Promise<string> =>
+    local ? (await api.call('localReadData', { path: p })).base64 : (await api.call('sftpReadData', { hostId, path: p })).base64
   return {
     hostId,
     path,

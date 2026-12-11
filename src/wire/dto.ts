@@ -217,8 +217,13 @@ export interface MethodIO {
   /**
    * 交付卡片（deliverables/presented 事件）里某个文件是否远程工作区文件。
    * 卡片 ▾ 菜单的请求只带「会话 + 事件序号 + 文件下标」，浏览器据此决定接管还是交还宿主。
+   * 路径一律取事件里已解析好的 uri，网关不做任何推算（事件没有 uri = 不是本插件的远程文件）。
    */
-  presentedFile: [{ sessionId: string; seq: number; index: number }, { remote: { hostId: string; remotePath: string } | null }]
+  presentedFile: [{ sessionId: string; seq: number; index: number }, { remote: PresentedRemoteFile | null }]
+  /** 会话所属工作区（浏览器据此拿根目录，不做任何推导）；会话不存在时 root=null、all 仍给全部工作区。 */
+  workspaceRoots: [{ sessionId: string }, WorkspaceRootsOutput]
+  /** 宿主 dsh-resource://file/… 地址 → 本插件终值 URI（聊天里的 Markdown 链接 / @ 引用）。不属于本插件时为 null。 */
+  resolveResource: [{ address: string; sessionId?: string }, { uri: string | null }]
   /** 本机任意路径只读（文本，超过 maxReadBytes 截断）；路径为原生绝对路径或本地 POSIX 形式，返回本地 POSIX 形式。写入仍走 sftpWrite（local:<会话> 限工作区内）。 */
   localRead: [{ path: string }, ReadResult]
   /** 本机任意路径只读（字节，base64，上限 8MB）。 */
@@ -311,6 +316,38 @@ export type GitOp =
 
 /** worktree：分支检出在另一个 git 工作目录时，在那个目录里执行（网关校验属于同一仓库）。 */
 type GitInput = { hostId: string; root: string; worktree?: string } & GitOp
+
+/** 交付卡片里一个已解析的远程文件（uri 来自 present 事件，原样透传）。 */
+export interface PresentedRemoteFile {
+  hostId: string
+  /** 远程绝对路径（SFTP 视角，POSIX）。 */
+  remotePath: string
+  /** 资源 URI：dsh-resource://dshws/<hostKey>/<absPath>。 */
+  uri: string
+}
+
+/**
+ * 一个会话可用的工作区根（路径唯一事实来源：浏览器只读这里的字段，不拼、不匹配、不反查）。
+ * root 为 SFTP 视角绝对路径（远程）或本地 POSIX 形式（本机，/C:/x）。
+ */
+export interface WorkspaceRootView {
+  /** 占位目录 / 会话 cwd（本机原生形式）。 */
+  localPath: string
+  /** 远程主机 id，或 'local'。 */
+  hostKey: string
+  /** 远程主机 id（仅远程工作区）。 */
+  remoteHost?: string
+  /** 权威根：远程为 SFTP 视角绝对路径；本机为本地 POSIX 形式（/C:/x）。 */
+  root: string
+  title: string
+}
+
+export interface WorkspaceRootsOutput {
+  /** 会话所属工作区；会话不存在 / 没有 cwd 时为 null。 */
+  root: WorkspaceRootView | null
+  /** 全部远程工作区 + 当前本机工作区。 */
+  all: WorkspaceRootView[]
+}
 
 export interface RemoteWorkspaceView {
   /** 本地占位目录。 */

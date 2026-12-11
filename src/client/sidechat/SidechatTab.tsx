@@ -13,7 +13,7 @@
  */
 import { useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import type { Translate } from '../context.js'
-import type { SidebarTabInfo } from '../sidebar/RemoteFileTab.js'
+import type { SidebarTabInfo } from '../sidebar/remote-file-tab.js'
 import { IconSideChat } from '../sidebar/ui.js'
 import { useSessionList } from '../tasks/hooks.js'
 import type { SessionListSnapshot } from '../tasks/host.js'

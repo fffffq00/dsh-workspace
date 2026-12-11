@@ -9,7 +9,8 @@
  */
 import { useEffect, useState } from 'react'
 import { TerminalView } from '../terminal/TerminalView.js'
-import type { SidebarBodyProps, SidebarTabInfo } from './RemoteFileTab.js'
+import type { SidebarBodyProps } from './RemoteFileTab.js'
+import type { SidebarTabInfo } from './remote-file-tab.js'
 import { parseSshParams, sshTarget } from './terminal-takeover.js'
 
 /**
@@ -19,12 +20,18 @@ import { parseSshParams, sshTarget } from './terminal-takeover.js'
 const terminalsByTab = new Map<string, Promise<string>>()
 
 export function SshTab(props: SidebarBodyProps) {
-  const { t, api, index, sessionId } = props
+  const { t, api, roots, sessionId } = props
   // SSH 标签只注册在右侧栏，一定有标签信息。
   const info = (props.useTabInfo as () => SidebarTabInfo)()
   const [, setVersion] = useState(0)
-  useEffect(() => index.subscribe(() => setVersion((v) => v + 1)), [index])
-  const target = sshTarget(parseSshParams(info.tab.navigation?.params), index.bySession(sessionId))
+  useEffect(() => roots.subscribe(() => setVersion((v) => v + 1)), [roots])
+  // 会话所属的远程工作区由宿主给出（本机工作区没有 remoteHost，SSH 卡片保持「不是远程工作区」）。
+  useEffect(() => {
+    void roots.refresh(sessionId)
+  }, [roots, sessionId])
+  const view = roots.rootOf(sessionId)
+  const workspace = view !== undefined && view.remoteHost !== undefined ? view : undefined
+  const target = sshTarget(parseSshParams(info.tab.navigation?.params), workspace)
   const hostId = target?.hostId
   const cwd = target?.cwd
   const title = target?.title

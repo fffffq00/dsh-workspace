@@ -5,7 +5,7 @@
  * @FilePath: /dsh-workspace/src/mobile/sheet/GitPanel.tsx
  */
 import { GitTab } from '../../client/sidebar/GitTab.js'
-import { api, index, t, useWorkspaceReady } from './env.js'
+import { api, resolver, roots, t, useWorkspaceReady } from './env.js'
 import { openSheet } from './store.js'
 import type { PanelProps } from './panel.js'
 
@@ -17,12 +17,13 @@ export default function GitPanel(props: PanelProps) {
       <GitTab
         t={t}
         api={api}
-        index={index}
+        roots={roots}
         sessionId={props.sessionId}
         openResource={(address) => {
-          const p = index.resolveAddress(address)?.remotePath ?? index.resolveLocalAddress(address)?.path
-          if (p !== undefined) openSheet({ tab: 'files', path: p })
+          // 地址本身就是宿主给的资源 URI：原样交给文件面板打开。
+          openSheet({ tab: 'files', path: address })
         }}
+        resolveAddress={(address) => resolver.resolve(address, props.sessionId)}
       />
     </div>
   )

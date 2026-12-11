@@ -64,6 +64,8 @@ export const METHODS = [
   'updateInstall',
   'setFilesTakeover',
   'presentedFile',
+  'workspaceRoots',
+  'resolveResource',
   'localRead',
   'localReadData',
   'setSidebarPrefs',

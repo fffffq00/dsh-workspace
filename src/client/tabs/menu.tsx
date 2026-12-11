@@ -14,9 +14,10 @@
 import { useSyncExternalStore } from 'react'
 import type { Translate } from '../context.js'
 import { copyText } from '../sidebar/ContextMenu.js'
-import { folderAction } from '../sidebar/folder-redirect.js'
-import { revealParams } from '../sidebar/open-in-sidebar.js'
-import { FILE_ADDRESS_PREFIX, displayPath, parseFileAddress, toLocalPosix, type RemoteIndex } from '../sidebar/remote-index.js'
+import { revealParams } from '../sidebar/reveal-params.js'
+import { parsePathUri } from '../../wire/path-uri.js'
+import type { WorkspaceRootView } from '../../wire/root-view.js'
+import { displayPath, isUnderRoot } from '../workspace/root-view.js'
 import { mountedSession, openTabsOf, readLayout, type LayoutLike, type SidebarRightLike, type TabRecordLike } from './host-layout.js'
 import { closeTargets, closeTargetsFlat, pinKey, pinnability, type CloseMode } from './pins.js'
 import type { PinManager } from './pin-manager.js'
@@ -30,7 +31,10 @@ export interface MenuItem {
   run?: () => void
 }
 
-type FileIndex = Pick<RemoteIndex, 'resolveAddress' | 'resolveLocalAddress' | 'bySession' | 'sessionCwd'>
+/** 标签菜单需要的宿主数据：工作区根（来自 workspaceRoots）与当前会话。 */
+export interface FileMenuIndex {
+  rootOf(sessionId: string): WorkspaceRootView | undefined
+}
 
 /** 文件类标签的「复制路径」与「在文件管理中显示」目标。 */
 export interface FileTarget {
@@ -43,33 +47,21 @@ export interface FileTarget {
 }
 
 /**
- * 文件地址 → 复制路径与定位参数（与 open_in_sidebar 的文件夹定位同一套 folderAction / revealParams）。
- * 定位只在菜单所在会话的工作区内：远程要求同一远程工作区，本机要求在会话 cwd 内。
+ * 资源 URI → 复制路径与定位参数。
+ * 路径直接取自 URI（宿主给的终值），这里只判断「是否在菜单所在会话的根下」—— 只影响定位项是否可用。
  * @param filesKind 文件管理的 kind（接管了宿主「文件」侧栏时是 files）；未注册时为 undefined。
  */
-export function fileTargetOf(index: FileIndex, sessionId: string, contentId: string, filesKind: string | undefined, now: number): FileTarget | undefined {
-  if (!contentId.startsWith(FILE_ADDRESS_PREFIX)) return undefined
-  const revealOf = (root: string | undefined, path: string, local: boolean): FileTarget['reveal'] => {
-    if (filesKind === undefined) return undefined
-    const action = folderAction(root, path, local)
-    return action.kind === 'reveal' && action.target !== undefined ? { kind: filesKind, params: revealParams(action.target, false, now) } : undefined
-  }
-  const remote = index.resolveAddress(contentId)
-  if (remote !== undefined) {
-    const ws = index.bySession(sessionId)
-    const same = ws !== undefined && ws.hostId === remote.workspace.hostId && ws.remotePath === remote.workspace.remotePath
-    const reveal = same ? revealOf(ws!.remotePath, remote.remotePath, false) : undefined
-    return { copy: remote.remotePath, remote: true, ...(reveal !== undefined ? { reveal } : {}) }
-  }
-  const local = index.resolveLocalAddress(contentId)
-  if (local !== undefined) {
-    const cwd = index.bySession(sessionId) === undefined ? index.sessionCwd(sessionId) : undefined
-    const reveal = cwd === undefined || cwd === '' ? undefined : revealOf(toLocalPosix(cwd), local.path, true)
-    return { copy: displayPath(local.path), ...(reveal !== undefined ? { reveal } : {}) }
-  }
-  // 解析不了（会话 cwd 未知的相对路径等）：至少能复制地址里的路径。
-  const parsed = parseFileAddress(contentId)
-  return parsed === undefined || parsed.path === '' ? undefined : { copy: displayPath(parsed.path) }
+export function fileTargetOf(index: FileMenuIndex, sessionId: string, contentId: string, filesKind: string | undefined, now: number): FileTarget | undefined {
+  const parsed = parsePathUri(contentId)
+  if (parsed === undefined) return undefined
+  const root = index.rootOf(sessionId)
+  const remote = root !== undefined && root.remoteHost !== undefined
+  const inside = root !== undefined && root.hostKey === parsed.hostKey && isUnderRoot(root.root, parsed.absPath)
+  const reveal =
+    filesKind !== undefined && inside
+      ? { kind: filesKind, params: revealParams(parsed.absPath === root.root ? undefined : parsed.absPath, false, now) }
+      : undefined
+  return { copy: displayPath(parsed.absPath), ...(remote ? { remote: true } : {}), ...(reveal !== undefined ? { reveal } : {}) }
 }
 
 export interface MenuDeps {
@@ -77,7 +69,7 @@ export interface MenuDeps {
   manager: PinManager
   right(): SidebarRightLike | undefined
   isMultiple(kind: string): boolean | undefined
-  index: FileIndex
+  index: FileMenuIndex
   filesKind(): string | undefined
   log(message: string, error?: unknown): void
 }

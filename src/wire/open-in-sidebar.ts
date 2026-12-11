@@ -6,7 +6,8 @@
  *
  * 为什么结果文本里带一行 JSON：浏览器端的 tool.call.toolview 只拿得到工具结果的渲染文本（block.content），
  * 拿不到结构化返回值。真正的「打开」在浏览器执行（宿主没有宿主 → 浏览器的推送通道），
- * 所以把 {kind,target,remoteHost} 以带标记的一行 JSON 附在文本末尾，两端用同一份函数生成 / 解析，格式不会漂移。
+ * 所以把 {kind,target,uri,remoteHost} 以带标记的一行 JSON 附在文本末尾，两端用同一份函数生成 / 解析，格式不会漂移。
+ * uri 是宿主已解析好的绝对终值（dsh-resource://dshws/<hostKey>/<absPath>）：浏览器原样透传，不再自己拼路径 / 反查工作区。
  * 本文件会进浏览器 bundle：不得 import zod 或任何 node: 模块。
  */
 
@@ -17,11 +18,13 @@ export const BS_OPEN_TOOL_NAME = 'sidebar_open'
 
 export type OpenKind = 'file' | 'folder' | 'url'
 
-/** 工具返回值（与 BS sidebar_open 一致，另加 remoteHost）。 */
+/** 工具返回值（与 BS sidebar_open 一致，另加 uri / remoteHost）。 */
 export interface OpenValue {
   kind: OpenKind
   /** 本机绝对路径 / 远程绝对路径（POSIX）/ http(s) 地址。 */
   target: string
+  /** 绝对终值的资源 URI：dsh-resource://dshws/<hostKey>/<absPath>；网址就是该 URL 本身。浏览器直接用它打开。 */
+  uri: string
   title: string
   /** 请求已交给会话界面（由当前显示该会话的页面在侧栏执行；宿主无法确认页面是否在显示）。 */
   delivered: boolean
@@ -41,7 +44,10 @@ export function formatOpenResult(value: OpenValue): string {
   return `${line}\n${OPEN_RESULT_MARKER}${JSON.stringify(value)}`
 }
 
-/** 从结果文本解析返回值；不是本插件生成的（如 BS 的结果）返回 undefined。 */
+/**
+ * 从结果文本解析返回值；不是本插件生成的（如 BS 的结果）返回 undefined。
+ * 没有 uri 的结果（旧版本宿主写的）同样返回 undefined：不保留旧格式兼容分支。
+ */
 export function parseOpenResult(text: string): OpenValue | undefined {
   const at = text.lastIndexOf(OPEN_RESULT_MARKER)
   if (at === -1) return undefined
@@ -49,9 +55,11 @@ export function parseOpenResult(text: string): OpenValue | undefined {
   try {
     const raw = JSON.parse(text.slice(at + OPEN_RESULT_MARKER.length, end === -1 ? undefined : end)) as Record<string, unknown>
     if (typeof raw.kind !== 'string' || !KINDS.includes(raw.kind) || typeof raw.target !== 'string' || raw.target === '') return undefined
+    if (typeof raw.uri !== 'string' || raw.uri === '') return undefined
     return {
       kind: raw.kind as OpenKind,
       target: raw.target,
+      uri: raw.uri,
       title: typeof raw.title === 'string' ? raw.title : raw.target,
       delivered: raw.delivered === true,
       ...(typeof raw.remoteHost === 'string' && raw.remoteHost !== '' ? { remoteHost: raw.remoteHost } : {})

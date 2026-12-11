@@ -4,7 +4,7 @@
  * @Date: 2026-10-12 14:30:00
  * @FilePath: /dsh-workspace/src/client/sidebar/folder-redirect.ts
  *
- * 为什么需要：宿主聊天的文件链接、dshWorkspace.openFile、交付卡片「打开」都只生成 dsh-resource://file/... 地址交给右侧栏，
+ * 为什么需要：聊天里的文件链接、dshWorkspace.openFile、交付卡片「打开」交给右侧栏的地址是本插件终值 URI，
  * 宿主打开前并不知道目标是文件还是文件夹；文件夹被本插件查看器认领后读文件失败，只会显示「只能预览普通文件」。
  * 所以查看器打开时先探测一次：是目录就改开「文件管理」并定位展开（与 open_in_sidebar 的文件夹分支同一套导航参数）。
  *
@@ -14,7 +14,7 @@
  */
 import type { WorkspaceApi } from '../api.js'
 import { LOCAL_ANY_HOST } from '../../wire/contract.js'
-import { displayPath, isInsideLocal, normalizeLocalPosix, normalizePosix } from './remote-index.js'
+import { displayPath, isUnderRoot } from '../workspace/root-view.js'
 
 /**
  * 目标是不是目录。任何失败（不存在、无权限、旧后台缺接口、网络）都返回 false：
@@ -38,20 +38,16 @@ export async function probeDirectory(api: Pick<WorkspaceApi, 'call'>, hostId: st
 export type FolderAction = { kind: 'reveal'; target: string | undefined } | { kind: 'outside' }
 
 /**
- * 决定文件夹怎么处理（纯函数）。
- * 先规范化（统一分隔符、折叠 . 与 ..、去重复 / 结尾斜杠）再比较，且前缀比较带 / 边界：
- * 否则 /srv/app/../etc 会被当成工作区内、C:/TestChat2 会被当成 C:/TestChat 的子目录，文件树里定位到工作区外。
- * @param root 标签所在会话的「文件管理」根（远程绝对路径 / 本地 POSIX 形式）；会话没有可用工作区时为 undefined。
- * @param path 文件夹路径（同上写法）。
- * @param local 是否本机路径：本机按 Windows 盘符不区分大小写比较，并把定位路径换成根的大小写（文件树按根拼接路径）。
+ * 决定文件夹怎么处理（纯界面判定）。
+ * @param root 标签所在会话的工作区根（宿主 workspaceRoots 给的 root）；会话没有可用工作区时为 undefined。
+ * @param path 文件夹绝对路径（同一个根的写法）。
  */
-export function folderAction(root: string | undefined, path: string, local: boolean): FolderAction {
+export function folderAction(root: string | undefined, path: string): FolderAction {
   if (root === undefined || root === '') return { kind: 'outside' }
-  const base = local ? normalizeLocalPosix(root) : normalizePosix(root)
-  const target = local ? normalizeLocalPosix(path) : normalizePosix(path)
-  const inside = local ? isInsideLocal(base, target) : base === '/' || target === base || target.startsWith(`${base}/`)
-  if (!inside) return { kind: 'outside' }
-  // 只差大小写（C:/Work vs c:/work）时长度相同：沿用根的写法拼出剩余部分，文件树的定位按字符串前缀匹配。
+  if (!isUnderRoot(root, path)) return { kind: 'outside' }
+  const base = root.length > 1 ? root.replace(/\/+$/, '') : root
+  const target = path.length > 1 ? path.replace(/\/+$/, '') : path
+  // 只差大小写（C:/Work vs c:/work）时长度相同：沿用根的写法拼出剩余部分，文件树的定位按根的写法比较。
   const rest = target.slice(base === '/' ? 1 : base.length).replace(/^\//, '')
   return { kind: 'reveal', target: rest === '' ? undefined : `${base === '/' ? '' : base}/${rest}` }
 }

@@ -9,7 +9,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { DEFAULT_SIDEBAR_PREFS, mergeSidebarPrefs } from '../../wire/sidebar-prefs.js'
 import { getSidebarPrefs, setSidebarPrefs } from '../sidebar-prefs.js'
-import { RemoteIndex } from './remote-index.js'
+import { WorkspaceRootsIndex } from '../workspace/roots-index.js'
+import type { WorkspaceRootView } from '../../wire/root-view.js'
 import { SSH_ID } from './kinds.js'
 import {
   GUIDE_ENTRY_SLOT,
@@ -29,10 +30,8 @@ import {
   type SlotEntryLike
 } from './terminal-takeover.js'
 
-const ws = { localPath: 'C:\\ph\\app', hostId: 'h1', remotePath: '/srv/app', title: 'app' }
-const sessions = {
-  list: { getSnapshot: () => ({ byId: { remote: { cwd: 'C:\\ph\\app\\sub' }, local: { cwd: '/Users/me/proj' } } }), subscribe: () => () => undefined }
-}
+const ws: WorkspaceRootView = { localPath: 'C:\\ph\\app', hostKey: 'h1', remoteHost: 'h1', root: '/srv/app', title: 'app' }
+const localWs: WorkspaceRootView = { localPath: '/Users/me/proj', hostKey: 'local', root: '/Users/me/proj', title: 'proj' }
 const t = ((k: string, v?: Record<string, string>) => (v === undefined ? k : `${k}:${Object.values(v).join('|')}`)) as never
 const api = { call: async () => ({ hosts: [{ id: 'h1', label: 'prod', hostname: '10.0.0.1' }] }) } as never
 
@@ -95,10 +94,13 @@ function hostStub() {
   return { Host, seen }
 }
 
-async function indexReady() {
-  const index = new RemoteIndex(async () => [ws], () => sessions as never)
-  await index.refresh()
-  return index
+/** 会话 → 根：remote 是远程工作区，local 是本机工作区（宿主 workspaceRoots 的替身）。 */
+async function rootsReady() {
+  const roots = new WorkspaceRootsIndex({
+    call: async (_m, payload) => ({ root: payload.sessionId === 'remote' ? ws : payload.sessionId === 'local' ? localWs : null, all: [ws, localWs] })
+  })
+  await Promise.all([roots.refresh('remote'), roots.refresh('local')])
+  return roots
 }
 
 describe('卡片组件', () => {
@@ -113,7 +115,7 @@ describe('卡片组件', () => {
       useShortcuts: (s: (e: unknown[]) => unknown) => s([]),
       loadShells,
       selectShell: () => undefined,
-      dshws: { host: { component: Host, options: {} }, index: await indexReady(), api, t, sessionId: 'local' }
+      dshws: { host: { component: Host, options: {} }, roots: await rootsReady(), api, t, sessionId: 'local' }
     }
     expect(renderToStaticMarkup(createElement(TerminalGuideOverride as never, props as never))).toContain('新建终端')
     expect(seen[0]?.title).toBe('新建终端')
@@ -134,7 +136,7 @@ describe('卡片组件', () => {
       selectShell: () => {
         throw new Error('不应写宿主 Shell 偏好')
       },
-      dshws: { host: { component: Host, options: {} }, index: await indexReady(), api, t, sessionId: 'remote' }
+      dshws: { host: { component: Host, options: {} }, roots: await rootsReady(), api, t, sessionId: 'remote' }
     }
     renderToStaticMarkup(createElement(TerminalGuideOverride as never, props as never))
     const p = seen[0] as Record<string, any>
@@ -192,7 +194,7 @@ describe('registerTerminalTakeover', () => {
   it('宿主卡片出现后以更低 priority 注册同 key；inject 转调宿主 inject 并带上会话；偏好关闭即撤销、打开再注册', async () => {
     const f = fakeCtx()
     const logs: string[] = []
-    const off = registerTerminalTakeover(f.ctx, { t, api, index: await indexReady() }, (m) => logs.push(m))
+    const off = registerTerminalTakeover(f.ctx, { t, api, roots: await rootsReady() }, (m) => logs.push(m))
     expect(f.entries).toHaveLength(0) // 宿主卡片还没注册：等它
     f.entries.push(f.hostEntry)
     f.notify()
@@ -221,7 +223,7 @@ describe('registerTerminalTakeover', () => {
     const logs: string[] = []
     f.entries.push({ component: (() => null) as never, registrant: 'other-plugin', options: { key: HOST_TERMINAL_PROVIDER, priority: -500 } })
     f.entries.push(f.hostEntry)
-    registerTerminalTakeover(f.ctx, { t, api, index: await indexReady() }, (m) => logs.push(m))
+    registerTerminalTakeover(f.ctx, { t, api, roots: await rootsReady() }, (m) => logs.push(m))
     expect(logs.some((m) => m.includes('other-plugin'))).toBe(true)
     f.entries.splice(0, f.entries.length)
     f.notify()
@@ -231,8 +233,8 @@ describe('registerTerminalTakeover', () => {
   it('宿主插槽没有台账接口：只记日志，不注册也不抛错', async () => {
     const f = fakeCtx(false)
     const logs: string[] = []
-    const index = await indexReady()
-    expect(() => registerTerminalTakeover(f.ctx, { t, api, index }, (m) => logs.push(m))).not.toThrow()
+    const roots = await rootsReady()
+    expect(() => registerTerminalTakeover(f.ctx, { t, api, roots }, (m) => logs.push(m))).not.toThrow()
     expect(logs[0]).toMatch(/跳过/)
   })
 })

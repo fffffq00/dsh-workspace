@@ -79,26 +79,6 @@ export function wholeFileRef(text: string): FileRef | undefined {
   return pieces.length === 1 && pieces[0]?.ref !== undefined ? pieces[0].ref : undefined
 }
 
-function isAbsolutePath(p: string): boolean {
-  return p.startsWith('/') || p.startsWith('~') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
-}
-
-/** 相对路径按会话 cwd 拼成绝对路径（cwd 未知时原样返回）。分隔符跟随 cwd 风格。 */
-export function resolvePath(path: string, cwd: string | undefined): string {
-  if (cwd === undefined || cwd === '' || isAbsolutePath(path)) return path
-  const win = /^[A-Za-z]:[\\/]/.test(cwd) || cwd.includes('\\')
-  const sep = win ? '\\' : '/'
-  const parts = cwd.replace(/[\\/]+$/, '').split(/[\\/]/)
-  for (const seg of path.split(/[\\/]/)) {
-    if (seg === '' || seg === '.') continue
-    if (seg === '..') {
-      if (parts.length > 1) parts.pop()
-    } else parts.push(seg)
-  }
-  const joined = parts.join(sep)
-  return !win && !joined.startsWith('/') ? `/${joined}` : joined
-}
-
 const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 export function escapeHtml(s: string): string {

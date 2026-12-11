@@ -3,9 +3,8 @@
  * @Author: YangHeng
  * @FilePath: /dsh-workspace/src/client/sidebar/register.tsx
  *
- * - dsh-workspace:remote-file：文件查看器。pattern 比 better-sidebar 的 'dsh-resource://file/**' 更长，
- *   同为 extension 时按匹配长度胜出；canOpen 认领远程工作区文件与本机文件（本机会话也由本插件查看器处理），
- *   远程会话里解析不了的地址交还原处理方 —— 「远程会话里点工具卡片的文件却去读 C:\home\...」的修复点仍在 resolveAddress。
+ * - dsh-workspace:remote-file：文件查看器。pattern 为 'dsh-resource://dshws/**'（本插件唯一的资源地址格式，见 src/wire/path-uri.ts），
+ *   canOpen 用 parsePathUri 判断：URI 里的 hostKey 与绝对路径都已是宿主给的终值，浏览器不再解析工作区。
  * - dsh-workspace:remote-files：远程文件树（页面标签，出现在右侧栏引导列表）。
  * - dsh-workspace:ssh：SSH 终端（可开多个）。
  *
@@ -16,14 +15,19 @@ import { createElement } from 'react'
 import { FitView } from './fit-height.js'
 import type { ClientContext, Translate } from '../context.js'
 import type { WorkspaceApi } from '../api.js'
-import { RemoteIndex } from './remote-index.js'
-import { RemoteFileTab, type SidebarTabInfo } from './RemoteFileTab.js'
+import { WorkspaceRootsIndex } from '../workspace/roots-index.js'
+import { rootsApiOf } from '../workspace/roots-api.js'
+import { parsePathUri } from '../../wire/path-uri.js'
+import { createBridgeRewrite, createResourceResolver, installOpenResourceBridge, type OpenResourceTarget, type ResolverApi } from './resource-resolver.js'
+import { registerRemoteCopyPath } from './remote-copy-path.js'
+import { RemoteFileTab } from './RemoteFileTab.js'
+import type { SidebarTabInfo } from './remote-file-tab.js'
 import { RemoteFilesTab } from './RemoteFilesTab.js'
 import { SshTab } from './SshTab.js'
 import { GitTab } from './GitTab.js'
 import { CommitPopoverSideContext } from './CommitPopover.js'
 import { installPresentActions } from './present-actions.js'
-import { revealPlan } from './remote-index.js'
+import { revealPlan } from '../workspace/tree-plan.js'
 import { FILES_KIND, TAKEOVER_FILES_ID, filesTakeover, manageFilesTakeover, onFilesTakeoverToggle, type FilesRegistry } from './files-takeover.js'
 import { getSidebarPrefs, subscribeSidebarPrefs } from '../sidebar-prefs.js'
 import type { SidebarTabKey } from '../../wire/sidebar-prefs.js'
@@ -31,12 +35,14 @@ import { FILE_ID, FILES_ID, GIT_ID, SSH_ID, TASKS_KIND } from './kinds.js'
 import { TasksTab } from '../tasks/TasksTab.js'
 import { createTasksHost } from '../tasks/host.js'
 import { installTasksAutoOpen } from '../tasks/auto-open.js'
-import { createSidebarOpener, registerOpenToolViews, setWorkspaceOpener } from './open-in-sidebar.js'
+import { createSidebarOpener, setWorkspaceOpener } from './open-in-sidebar.js'
+import { registerOpenToolViews } from './OpenToolCard.js'
 import { setSidebarHost } from './host-bridge.js'
 import { turnCount, useAiChanges } from './ai-changes.js'
 import { registerSidechat } from '../sidechat/register.js'
 import { registerSshTabType, registerTerminalTakeover } from './terminal-takeover.js'
 import { registerTabEnhance } from '../tabs/register.js'
+import { copyText } from './ContextMenu.js'
 
 interface TabRegistry {
   register(definition: {
@@ -116,12 +122,9 @@ export function registerRemoteSidebar(ctx: ClientContext, t: Translate, api: Wor
   }
   // 文件树的 @ 引用 / 系统打开要用宿主服务（见 host-bridge.ts）。
   setSidebarHost(ctx)
-  const index = new RemoteIndex(
-    async () => (await api.call('remoteWorkspaces', {})).workspaces,
-    () => ctx.get('sessions') as never
-  )
-  void index.refresh()
-  // 新建会话 / 新建工作区都会改变会话列表：借此刷新远程工作区列表（合并连续变化）。
+  // 工作区根只有一个来源：宿主 RPC workspaceRoots（浏览器不推导、不缓存工作区列表）。
+  const roots = new WorkspaceRootsIndex(rootsApiOf(api))
+  // 新建会话 / 新建工作区都会改变会话列表：借此重新向宿主要根（合并连续变化）。
   let timer: ReturnType<typeof setTimeout> | undefined
   let offSessions: (() => void) | undefined
   const watchSessions = (): void => {
@@ -129,14 +132,25 @@ export function registerRemoteSidebar(ctx: ClientContext, t: Translate, api: Wor
     if (offSessions !== undefined || sessions?.list === undefined) return
     offSessions = sessions.list.subscribe(() => {
       if (timer !== undefined) clearTimeout(timer)
-      timer = setTimeout(() => void index.refresh(), 500)
+      timer = setTimeout(() => void refreshRoots(), 500)
     })
   }
   watchSessions()
 
-  const openResource = (address: string): void => {
+  const currentSessionId = (): string | undefined =>
+    (ctx.get('uiSession') as { adapter?: { current?: CurrentSession } } | undefined)?.adapter?.current?.getSnapshot()?.key
+
+  /** 会话列表变化时重新向宿主要根（当前显示的会话；已拉过的会话在用到时各自刷新）。 */
+  const refreshRoots = async (): Promise<void> => {
+    const current = currentSessionId()
+    if (current === undefined) return
+    await roots.refresh(current)
+  }
+
+  /** 资源 URI 原样交给宿主：宿主按 URI 认领查看器。 */
+  const openResource = (uri: string): void => {
     const right = ctx.get('sidebarRight') as SidebarRight | undefined
-    right?.openResource?.(address, { revealIfOpened: true })
+    right?.openResource?.(uri, { revealIfOpened: true })
   }
   const hasKind = (kind: string): boolean => {
     const tabs = ctx.get('sidebarRightTabs') as TabRegistry | undefined
@@ -155,16 +169,30 @@ export function registerRemoteSidebar(ctx: ClientContext, t: Translate, api: Wor
   const openFilesTab = (kind: string, params: Record<string, unknown>): void => {
     ;(ctx.get('sidebarRight') as SidebarRight | undefined)?.openTab?.(kind, { params, revealIfOpened: true })
   }
-  const inject = (sessionId: string) => ({ t, api, index, openResource, sessionId, folderFilesKind, openFilesTab })
+  // 宿主聊天链接（dsh-resource://file/…）→ 本插件终值 URI：问宿主，前端不拼路径（见 resource-resolver.ts）。
+  const resolver = createResourceResolver(api as unknown as ResolverApi)
+  // 交付卡片 / 聊天正文的点击由宿主自己调 sidebarRight.openResource：在这一层把宿主地址换成终值 uri，
+  // 否则会落到宿主的 workspace-files 查看器上（远端文件必然 workspace-file/not-found）。
+  const NOOP = (): void => undefined
+  let offOpenBridge: () => void = NOOP
+  const attachOpenBridge = (get: (name: string) => unknown): boolean => {
+    const right = get('sidebarRight') as (SidebarRight & OpenResourceTarget) | undefined
+    if (right === undefined) return false
+    if (offOpenBridge === NOOP) {
+      offOpenBridge = installOpenResourceBridge(right, createBridgeRewrite(resolver), currentSessionId, (m, e) => log(m, e))
+    }
+    return true
+  }
+  const inject = (sessionId: string) => ({ t, api, roots, openResource, resolveAddress: (address: string) => resolver.resolve(address, sessionId), sessionId, folderFilesKind, openFilesTab })
   // 任务页用到的宿主客户端服务：每次调用现取并做结构探测（服务可能晚于本插件提供）。
   const tasksHost = createTasksHost(ctx)
 
   // 侧栏打开入口（方案 3.6）：open_in_sidebar 工具卡片的执行 + 对外服务 dshWorkspace 的实现。
   const opener = createSidebarOpener({
-    index,
+    rootOf: (sessionId) => roots.rootOf(sessionId),
     right: () => ctx.get('sidebarRight') as SidebarRight | undefined,
     hasKind,
-    currentSession: () => (ctx.get('uiSession') as { adapter?: { current?: CurrentSession } } | undefined)?.adapter?.current?.getSnapshot()?.key,
+    currentSession: currentSessionId,
     filesKind
   })
   const offOpener = setWorkspaceOpener(opener)
@@ -179,18 +207,18 @@ export function registerRemoteSidebar(ctx: ClientContext, t: Translate, api: Wor
   let offPresent: () => void = () => undefined
   try {
     offPresent = installPresentActions({
-      index,
+      roots,
       api,
       openResource,
       previewLabel: () => t('side.presentPreview'),
       canReveal: (sessionId, remotePath) => {
-        const ws = index.bySession(sessionId)
-        if (ws === undefined || revealPlan(ws.remotePath, remotePath) === undefined) return false
+        const root = roots.rootOf(sessionId)
+        if (root === undefined || revealPlan(root.root, remotePath) === undefined) return false
         // openTab 作用于当前显示的会话：卡片可能在子代理等其他会话的视图里，要求是同一个远程工作区。
-        const current = (ctx.get('uiSession') as { adapter?: { current?: CurrentSession } } | undefined)?.adapter?.current?.getSnapshot()?.key
+        const current = currentSessionId()
         if (current === undefined) return true
-        const shown = index.bySession(current)
-        return shown !== undefined && shown.hostId === ws.hostId && shown.remotePath === ws.remotePath
+        const shown = roots.rootOf(current)
+        return shown !== undefined && shown.hostKey === root.hostKey && shown.root === root.root
       },
       revealInFiles: (_sessionId, remotePath) => {
         const kind = filesKind()
@@ -203,8 +231,34 @@ export function registerRemoteSidebar(ctx: ClientContext, t: Translate, api: Wor
     log('接管交付卡片菜单失败', error)
   }
 
-  const seat = c.inject(['sidebarRightTabs'], (sub) => {
+  const seat = c.inject(['sidebarRightTabs', 'contextMenus'], (sub) => {
     watchSessions()
+    // 右侧栏服务就绪后接管它的 openResource（交付卡片 / 聊天正文的点击都从这里进来）。
+    sub.effect(() => {
+      attachOpenBridge((name) => sub.get(name))
+      return () => {
+        offOpenBridge()
+        offOpenBridge = NOOP
+      }
+    }, 'dsh-workspace: openResource bridge')
+    // 远程工作区下「复制远端路径」：宿主 open-in-app 的 copyPath 写的是本机占位路径。
+    // 必须在本作用域里注册：contextMenus 与 sidebarRightTabs 由同一批宿主 fiber 提供，
+    // 顶层 ctx.get 在服务未就绪时返回 undefined，会静默装不上。
+    sub.effect(() => {
+      try {
+        return registerRemoteCopyPath({
+          get: (name) => sub.get(name),
+          api,
+          resolve: (address, sessionId) => resolver.resolve(address, sessionId),
+          label: () => t('side.copyRemotePath'),
+          notify: (text) => copyText(text).then(() => undefined, () => undefined),
+          log
+        })
+      } catch (error) {
+        log('注册「复制远端路径」菜单失败', error)
+        return () => undefined
+      }
+    }, 'dsh-workspace: remote copy path')
     const tabs = sub.get('sidebarRightTabs') as TabRegistry | undefined
     if (tabs === undefined) return
     const attempt = (label: string, fn: () => () => void): void => {
@@ -276,17 +330,16 @@ export function registerRemoteSidebar(ctx: ClientContext, t: Translate, api: Wor
         id: FILE_ID,
         kind: FILE_ID,
         priority: 'extension',
-        // pattern 必须比 'dsh-resource://file/**'（宿主 / better-sidebar 的通配）更长：同为 extension 档时按 pattern 长度胜出。
-        patterns: ['dsh-resource://file/session/**', 'dsh-resource://file/absolute/**'],
-        // 远程文件与本机文件都认领：本机会话里的聊天文件链接、present 卡片、@ 引用统一由本插件的查看器打开；
-        // 卸载 better-sidebar 后 absolute 地址也有人认领。解析不了的（远程会话里的非工作区 Windows 路径）交还宿主；
-        // 会话根目录本身（空相对路径）也认领 —— 查看器探测到目录后改开文件管理，交还宿主会读空路径报「path is required」。
+        // 只认本插件的终值地址 dsh-resource://dshws/<hostKey>/<absPath>（见 src/wire/path-uri.ts）。
+        // 不劫持宿主的 dsh-resource://file/…：那是宿主自己的地址空间，非工作区的本地文件必须交还宿主原生查看器；
+        // 远程文件在到达这里之前已经被 openResource 桥换算成上面的终值形式。
+        patterns: ['dsh-resource://dshws/**'],
+        // 是本插件的 URI 就认领（hostKey + 绝对路径都已是终值，不需要再解析工作区）；
         // 「文件查看器」开关关闭时一律不认领，文件交还宿主（或其他插件）的查看器；保持注册是为了开关切回时无需重注册。
-        canOpen: (address) =>
-          getSidebarPrefs().tabs.viewer && (index.resolveAddress(address) !== undefined || index.resolveLocalAddress(address) !== undefined),
+        canOpen: (address) => getSidebarPrefs().tabs.viewer && parsePathUri(address) !== undefined,
         title: (address) => {
-          const p = index.resolveAddress(address)?.remotePath ?? index.resolveLocalAddress(address)?.path ?? address
-          return p.slice(p.lastIndexOf('/') + 1) || p
+          const abs = parsePathUri(address)?.absPath ?? address
+          return abs.slice(abs.lastIndexOf('/') + 1) || abs
         }
       })
       const offSlots = slots(FILE_ID, RemoteFileTab)
@@ -412,6 +465,9 @@ export function registerRemoteSidebar(ctx: ClientContext, t: Translate, api: Wor
     const fiber = c.inject(['uiSession'], (sub) => {
       const current = (sub.get('uiSession') as { adapter?: { current?: CurrentSession } } | undefined)?.adapter?.current
       if (current === undefined) return
+      // 切到别的会话：向宿主要那个会话的根（查表数据，不推导）。
+      const offRoots = current.subscribe(() => void refreshRoots())
+      void refreshRoots()
       sub.effect(
         () =>
           installTasksAutoOpen({
@@ -439,6 +495,7 @@ export function registerRemoteSidebar(ctx: ClientContext, t: Translate, api: Wor
           }),
         'dsh-workspace: tasks auto open'
       )
+      return offRoots
     })
     offAutoOpen = () => {
       if (typeof fiber === 'function') fiber()
@@ -451,14 +508,14 @@ export function registerRemoteSidebar(ctx: ClientContext, t: Translate, api: Wor
   // 标签右键菜单增强与固定标签（偏好 tabEnhance）：作用于所有停靠窗格标签（含宿主自带的文件 / 浏览器 / 终端等）。
   let offTabEnhance: () => void = () => undefined
   try {
-    offTabEnhance = registerTabEnhance(ctx, { t, index, filesKind: folderFilesKind }, log)
+    offTabEnhance = registerTabEnhance(ctx, { t, index: roots, filesKind: folderFilesKind }, log)
   } catch (error) {
     log('接入标签右键菜单增强失败', error)
   }
 
   let offConversation: () => void = () => undefined
   try {
-    offConversation = registerConversationTabs(ctx, { t, api, index, openResource }, log)
+    offConversation = registerConversationTabs(ctx, { t, api, roots, openResource, resolveAddress: (address, sessionId) => resolver.resolve(address, sessionId) }, log)
   } catch (error) {
     log('注册会话顶部标签失败', error)
   }
@@ -473,7 +530,7 @@ export function registerRemoteSidebar(ctx: ClientContext, t: Translate, api: Wor
   // 远程会话的「新建终端」引导卡片改开插件 SSH 终端（偏好 remoteSshTerminal；本机会话原样渲染宿主卡片）。
   let offTerminal: () => void = () => undefined
   try {
-    offTerminal = registerTerminalTakeover(ctx, { t, api, index }, log)
+    offTerminal = registerTerminalTakeover(ctx, { t, api, roots }, log)
   } catch (error) {
     log('接管远程会话的终端入口失败', error)
   }
@@ -504,8 +561,10 @@ interface CurrentSession {
 interface ConversationTabsDeps {
   t: Translate
   api: WorkspaceApi
-  index: RemoteIndex
+  roots: WorkspaceRootsIndex
   openResource(address: string): void
+  /** 宿主地址（dsh-resource://file/…）→ 本插件终值 URI。 */
+  resolveAddress(address: string, sessionId: string): Promise<string | undefined>
 }
 
 /**
@@ -547,7 +606,7 @@ export function registerConversationTabs(ctx: ClientContext, deps: ConversationT
 function mountConversationTabs(ctx: ClientContext, current: CurrentSession, deps: ConversationTabsDeps, log: (m: string, e?: unknown) => void): () => void {
   // 会话顶部标签的视图区高度随内容增长：把面板钉成可视高度，左右两列才能各自滚动（见 fit-height.ts）。
   const make = (Body: typeof RemoteFilesTab) => (props: { sessionId: string }) =>
-    createElement(FitView, null, createElement(Body, { ...deps, sessionId: props.sessionId }))
+    createElement(FitView, null, createElement(Body, { ...deps, resolveAddress: (address: string) => deps.resolveAddress(address, props.sessionId), sessionId: props.sessionId }))
   const FilesView = make(RemoteFilesTab)
   const GitBody = make(GitTab)
   // 会话顶部标签在主区：列表靠左、右边是详情区，提交说明浮窗改放行的右侧（右侧栏里默认放左侧伸进主区）。
@@ -562,7 +621,7 @@ function mountConversationTabs(ctx: ClientContext, current: CurrentSession, deps
   const sync = (): void => {
     const key = current.getSnapshot()?.key
     // 本地会话也有「文件管理」「Git 仓库」：只要会话有工作区（cwd）就注册。
-    const remote = key !== undefined && deps.index.workspaceFor(key) !== undefined
+    const remote = key !== undefined && deps.roots.rootOf(key) !== undefined
     const tabs = getSidebarPrefs().tabs
     for (const view of views) {
       const want = remote && tabs[view.tab]
@@ -585,8 +644,8 @@ function mountConversationTabs(ctx: ClientContext, current: CurrentSession, deps
     }
   }
   const offCurrent = current.subscribe(sync)
-  // 远程工作区列表是异步加载的：加载完 / 新建工作区后要再判断一次。
-  const offIndex = deps.index.subscribe(sync)
+  // 工作区根是异步拉取的：拉到 / 换了根之后再判断一次。
+  const offIndex = deps.roots.subscribe(sync)
   const offPrefs = subscribeSidebarPrefs(sync)
   sync()
   return () => {

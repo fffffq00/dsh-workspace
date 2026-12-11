@@ -6,24 +6,21 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { LayoutLike, SidebarRightLike, TabRecordLike } from './host-layout.js'
-import { buildMenuItems, fileTargetOf, toHostActions, type MenuDeps } from './menu.js'
+import { buildMenuItems, fileTargetOf, toHostActions, type FileMenuIndex, type MenuDeps } from './menu.js'
 import type { PinManager } from './pin-manager.js'
 import { pinKey } from './pins.js'
+import type { WorkspaceRootView } from '../../wire/root-view.js'
+import { encodePathUri } from '../../wire/path-uri.js'
 
 const FILE = 'dsh-workspace:remote-file'
 const FILES = 'dsh-workspace:remote-files'
-const tabOf = (id: string, contentId = `dsh-resource://file/absolute/C:/w/${id}.txt`, kind = FILE): TabRecordLike => ({ id, kind, contentId })
+const LOCAL_URI = (abs: string): string => encodePathUri('local', abs)
+const tabOf = (id: string, contentId = LOCAL_URI(`/C:/w/${id}.txt`), kind = FILE): TabRecordLike => ({ id, kind, contentId })
 
-/** 本机会话 s1，cwd = C:\w；远程会话 r1 映射远程工作区 /srv/app。 */
-const index: MenuDeps['index'] = {
-  bySession: (sid) => (sid === 'r1' ? { hostId: 'h1', remotePath: '/srv/app', localPath: 'C:\\remote\\app', title: 'app' } : undefined),
-  sessionCwd: (sid) => (sid === 's1' ? 'C:\\w' : undefined),
-  resolveAddress: (address) =>
-    address.startsWith('dsh-resource://file/session/r1/')
-      ? { workspace: { hostId: 'h1', remotePath: '/srv/app', localPath: 'C:\\remote\\app', title: 'app' }, remotePath: `/srv/app/${address.slice('dsh-resource://file/session/r1/'.length)}`, sessionId: 'r1' }
-      : undefined,
-  resolveLocalAddress: (address) => (address.startsWith('dsh-resource://file/absolute/') ? { path: `/${address.slice('dsh-resource://file/absolute/'.length)}` } : undefined)
-} as MenuDeps['index']
+/** 本机会话 s1（根 /C:/w）；远程会话 r1（根 /srv/app）。根由宿主 workspaceRoots 给出。 */
+const LOCAL_ROOT: WorkspaceRootView = { localPath: 'C:\\w', hostKey: 'local', root: '/C:/w', title: 'w' }
+const REMOTE_ROOT: WorkspaceRootView = { localPath: 'C:\\remote\\app', hostKey: 'h1', remoteHost: 'h1', root: '/srv/app', title: 'app' }
+const index: FileMenuIndex = { rootOf: (sid: string) => (sid === 'r1' ? REMOTE_ROOT : sid === 's1' ? LOCAL_ROOT : undefined) }
 
 function deps(layout: LayoutLike | undefined, pinned: TabRecordLike[] = [], right: Partial<SidebarRightLike> = {}): MenuDeps & { closed: string[] } {
   const closed: string[] = []
@@ -87,6 +84,7 @@ describe('标签右键菜单项', () => {
     expect(byId(items, 'closeLeft')).toMatchObject({ disabled: true, title: 'tabmenu.hostUnsupported' })
     byId(items, 'closeOthers')!.run!()
     expect(closed).toEqual(['b'])
+    // 标签本身可固定（dshws:// 地址能按地址重开），只是读不到布局：禁用原因归宿主。
     expect(byId(items, 'pin')).toMatchObject({ disabled: true, title: 'tabmenu.hostUnsupported' })
   })
 
@@ -98,30 +96,31 @@ describe('标签右键菜单项', () => {
 })
 
 describe('文件类标签：复制路径与在文件管理中显示', () => {
-  it('本机文件：复制原生路径；在会话 cwd 内才定位', () => {
-    const inside = fileTargetOf(index, 's1', 'dsh-resource://file/absolute/C:/w/src/a.ts', FILES, 7)
+  it('本机文件：复制原生路径；在会话根下才定位', () => {
+    const inside = fileTargetOf(index, 's1', LOCAL_URI('/C:/w/src/a.ts'), FILES, 7)
     expect(inside).toEqual({ copy: 'C:\\w\\src\\a.ts', reveal: { kind: FILES, params: { reveal: '/C:/w/src/a.ts', nonce: 7 } } })
-    const outside = fileTargetOf(index, 's1', 'dsh-resource://file/absolute/D:/x.txt', FILES, 7)
+    const outside = fileTargetOf(index, 's1', LOCAL_URI('/D:/x.txt'), FILES, 7)
     expect(outside).toEqual({ copy: 'D:\\x.txt' })
   })
   it('远程文件：复制远程路径；同一远程工作区的会话里定位', () => {
-    expect(fileTargetOf(index, 'r1', 'dsh-resource://file/session/r1/src/a.ts', FILES, 1)).toEqual({
+    expect(fileTargetOf(index, 'r1', encodePathUri('h1', '/srv/app/src/a.ts'), FILES, 1)).toEqual({
       copy: '/srv/app/src/a.ts',
       remote: true,
       reveal: { kind: FILES, params: { reveal: '/srv/app/src/a.ts', nonce: 1 } }
     })
   })
   it('远程工作区会话的菜单不提供「在文件管理中显示」，只保留复制路径', () => {
-    const items = buildMenuItems(deps(paneLayout(['a'])), 'r1', { id: 'a', kind: FILE, contentId: 'dsh-resource://file/session/r1/src/a.ts' })
+    const items = buildMenuItems(deps(paneLayout(['a'])), 'r1', { id: 'a', kind: FILE, contentId: encodePathUri('h1', '/srv/app/src/a.ts') })
     expect(byId(items, 'copyPath')).toBeDefined()
     expect(byId(items, 'reveal')).toBeUndefined()
   })
-  it('文件管理未开启时不定位；非文件地址返回 undefined', () => {
-    expect(fileTargetOf(index, 's1', 'dsh-resource://file/absolute/C:/w/a.ts', undefined, 1)).toEqual({ copy: 'C:\\w\\a.ts' })
+  it('文件管理未开启时不定位；不是本插件的 URI 返回 undefined', () => {
+    expect(fileTargetOf(index, 's1', LOCAL_URI('/C:/w/a.ts'), undefined, 1)).toEqual({ copy: 'C:\\w\\a.ts' })
     expect(fileTargetOf(index, 's1', 'sidebar://x', FILES, 1)).toBeUndefined()
+    expect(fileTargetOf(index, 's1', 'dsh-resource://file/absolute/C:/w/a.ts', FILES, 1)).toBeUndefined()
   })
   it('菜单里定位不可用时禁用并说明', () => {
-    const items = buildMenuItems(deps(paneLayout(['a'])), 's1', { id: 'a', kind: FILE, contentId: 'dsh-resource://file/absolute/D:/x.txt' })
+    const items = buildMenuItems(deps(paneLayout(['a'])), 's1', { id: 'a', kind: FILE, contentId: LOCAL_URI('/D:/x.txt') })
     expect(byId(items, 'reveal')).toMatchObject({ disabled: true, title: 'tabmenu.revealUnavailable' })
     expect(byId(items, 'copyPath')?.disabled).toBeUndefined()
   })

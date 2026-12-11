@@ -868,11 +868,11 @@ describe('远程工具注册（真实 ToolRuntime + 真实先读后写策略）'
           data: {
             turn: 3,
             callId: 'call-pr-1',
-            // remoteHost：远程标记，卡片 ▾ 菜单的服务端查询据此判断（宿主前端不看多出的字段）。
+            // uri：已解析的绝对终值（卡片直接用它打开，不再反查工作区）。
             files: [
-              { path: '/srv/app/docs/a.md', description: '说明', remoteHost: 'h1' },
-              { path: '/srv/app/README.md', remoteHost: 'h1' },
-              { path: '/srv/app/docs/a.md', remoteHost: 'h1' }
+              { path: '/srv/app/docs/a.md', description: '说明', uri: 'dsh-resource://dshws/h1/srv/app/docs/a.md' },
+              { path: '/srv/app/README.md', uri: 'dsh-resource://dshws/h1/srv/app/README.md' },
+              { path: '/srv/app/docs/a.md', uri: 'dsh-resource://dshws/h1/srv/app/docs/a.md' }
             ]
           }
         }
@@ -915,10 +915,11 @@ describe('远程工具注册（真实 ToolRuntime + 真实先读后写策略）'
       expect(agent.appended).toEqual([])
     })
 
-    it('全部是本机文件 → 交回宿主实现（宿主自己追加事件，不重复）；本机与远程混合 → 报错', async () => {
+    it('远程会话里本机盘符路径 → 交还宿主实现；与远程文件混用 → 报错', async () => {
       const s = await setup({ withBash: true, withPresent: true, projections })
       const agent = s.makeAgent(s.binding.localPath, 'pr-4')
       await s.created(agent)
+      // 分类的唯一实现是 path-resolver 的 classifyWorkspacePath：盘符 / UNC 判为本机，交还宿主（与安装本插件前一致）。
       const local = await s.call(agent, 'present', { files: [{ path: 'C:\\DshChat\\pic\\a.png' }] })
       expect(local.isError).not.toBe(true)
       expect(s.builtinPresentCalls).toEqual([{ files: [{ path: 'C:\\DshChat\\pic\\a.png' }] }])
@@ -964,7 +965,7 @@ describe('远程工具注册（真实 ToolRuntime + 真实先读后写策略）'
       expect(names(s, local)).not.toContain('open_in_sidebar')
     })
 
-    it('本地与远程会话都注册；结果文本带可解析的 JSON 行；远程目标带 remoteHost', async () => {
+    it('本地与远程会话都注册；结果文本带可解析的 JSON 行；结果带 uri，远程目标另带 remoteHost', async () => {
       const s = await setup({ withBash: true, openInSidebar: true })
       const local = s.makeAgent(sandbox, 'oisb-local')
       const remote = s.makeAgent(s.binding.localPath, 'oisb-remote')
@@ -976,10 +977,13 @@ describe('远程工具注册（真实 ToolRuntime + 真实先读后写策略）'
       const l = await s.call(local, 'open_in_sidebar', { target: '.' })
       expect(l.isError).not.toBe(true)
       expect(l.content[0]?.text).toContain('dsh-workspace:open {"kind":"folder"')
+      // 本机会话：uri 是本地 POSIX 终值。
+      expect(l.content[0]?.text).toContain('"uri":"dsh-resource://dshws/local/' + sandbox.replace(/\\/g, '/').replace(/^([A-Za-z]):/, '$1:') + '"')
 
       const r = await s.call(remote, 'open_in_sidebar', { target: 'README.md' })
       expect(r.isError).not.toBe(true)
       expect(r.content[0]?.text).toContain('"target":"/srv/app/README.md"')
+      expect(r.content[0]?.text).toContain('"uri":"dsh-resource://dshws/h1/srv/app/README.md"')
       expect(r.content[0]?.text).toContain('"remoteHost":"h1"')
       // 远程工具接管不受影响。
       expect(s.logs.some((m) => /远程会话已接管 Agent 工具：read, write, bash/.test(m))).toBe(true)

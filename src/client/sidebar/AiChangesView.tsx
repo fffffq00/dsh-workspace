@@ -9,7 +9,7 @@
 import { ROW_HEIGHT, VirtualList } from './VirtualList.js'
 import { FileIcon, StatusBadge } from './ui.js'
 import { rowButtonProps } from './row-activate.js'
-import { displayPath } from './remote-index.js'
+import { displayPath } from '../workspace/root-view.js'
 import { filesInScope, repoRelative, type AiChangesState, type AiScope } from './ai-changes.js'
 import type { SidebarBodyProps } from './RemoteFileTab.js'
 import type { AiChangedFile } from '../../wire/ai-changes.js'

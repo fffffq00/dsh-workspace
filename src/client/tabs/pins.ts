@@ -115,7 +115,8 @@ export function pinnability(tab: Pick<TabRecordLike, 'kind' | 'contentId'>, isMu
   if (MULTIPLE_KINDS.includes(kind) || isMultiple?.(kind) === true) return { ok: false, reason: 'multiple' }
   if (contentId.startsWith(`${pageAddress(kind)}/`)) return { ok: false, reason: 'multiple' }
   if (kind === 'guide') return { ok: false, reason: 'unsupported' }
-  if (contentId.startsWith('dsh-resource://') || contentId === pageAddress(kind)) return { ok: true }
+  // 文件资源地址用 openResource 重开：宿主的 dsh-resource:// 与本插件解析后的 dsh-resource://dshws/… 都是。
+  if (contentId.startsWith('dsh-resource://') || contentId.startsWith('dsh-resource://dshws/') || contentId === pageAddress(kind)) return { ok: true }
   return { ok: false, reason: 'unsupported' }
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { lineDiff, toolDiffs } from './diff'
-import { resolvePath, splitFileRefs, wholeFileRef } from './links'
+import { splitFileRefs, wholeFileRef } from './links'
 import { renderMarkdown } from './md-render'
 import { toolSummary } from './tool-summary'
 
@@ -18,9 +18,6 @@ describe('文件路径识别', () => {
   it('整段 code 与相对路径解析', () => {
     expect(wholeFileRef('src/a.ts:10')).toEqual({ path: 'src/a.ts', line: 10 })
     expect(wholeFileRef('npm run build')).toBeUndefined()
-    expect(resolvePath('src/a.ts', '/home/u/p')).toBe('/home/u/p/src/a.ts')
-    expect(resolvePath('../b.ts', 'C:\\w\\p')).toBe('C:\\w\\b.ts')
-    expect(resolvePath('/abs.ts', '/x')).toBe('/abs.ts')
   })
 })
 

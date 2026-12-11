@@ -10,7 +10,7 @@ import { RemoteError, RemoteService, remoteErrorOf } from './wire/remote.js'
 import type { WorkspaceRuntime } from './runtime.js'
 import type { GroupRecord, HostAuth, HostProxy, HostRecord } from './types.js'
 import { ERROR_CODES, SERVICE } from './wire/contract.js'
-import type { AuthInput, MethodIO, ProxyInput, SaveGroupInput, SaveHostInput } from './wire/dto.js'
+import type { AuthInput, MethodIO, ProxyInput, SaveGroupInput, SaveHostInput, WorkspaceRootView } from './wire/dto.js'
 import { isSsh2Available, ssh2LoadFailure } from './ssh/lazy.js'
 import { HostKeyChangedError } from './ssh/hostkey.js'
 import { SshConnection } from './ssh/connection.js'
@@ -27,9 +27,10 @@ import { fromLocalPosix, isLocalId, localReader, toLocalPosix } from './local/lo
 import { LocalGit } from './local/local-git.js'
 import type { GitRepo } from './git/remote-git.js'
 import type { RemoteFs } from './sftp/remote-fs.js'
-import { execRootOf, toRemotePath } from './workspace/bindings.js'
-import { bindingPathView, execFromEither, resolveWorkspaceRoots, sftpFromEither } from './ssh/path-view.js'
-import { REMOTE_MARKER } from './agent/present-tool.js'
+import type { RemoteBinding as Binding } from './workspace/bindings.js'
+import { execFromEither, resolveWorkspaceRoots, sftpFromEither } from './ssh/path-view.js'
+import { LOCAL_HOST_KEY, parsePathUri, resolveWorkspacePath, toLocalPosix as toLocalPosixRoot, uriOf, type ResolvedPath, type WorkspaceRoot } from './workspace/path-resolver.js'
+import { parseFileAddress } from './workspace/resource-address.js'
 import { BetterSidebarError, betterSidebarSetEnabled, betterSidebarStatus } from './better-sidebar.js'
 import { LocalPluginError, readLocalPlugins, setLocalPluginEnabled as applyLocalPluginEnabled } from './local-plugins.js'
 import { isAllowedExternalUrl } from './wire/open-with.js'
@@ -85,6 +86,22 @@ function staticServerView(binding: RemoteBinding): RemoteWorkspaceServerView {
     ...(server?.localPort === undefined ? {} : { localPort: server.localPort }),
     autoSyncPlugins: server?.autoSyncPlugins === true,
     phase: 'idle'
+  }
+}
+
+/** 远程绑定 → 唯一路径解析器的输入。 */
+function toWorkspaceRoot(binding: Binding): WorkspaceRoot {
+  return { localPath: binding.localPath, remoteHost: binding.hostId, remoteRoot: binding.remotePath, title: binding.title }
+}
+
+/** (hostKey, 绝对根) → 浏览器视图（路径原样，不做任何推导）。 */
+function rootViewOf(hostKey: string, root: string, from: WorkspaceRoot): WorkspaceRootView {
+  return {
+    localPath: from.localPath,
+    hostKey,
+    ...(hostKey === LOCAL_HOST_KEY ? {} : { remoteHost: hostKey }),
+    root,
+    title: from.title
   }
 }
 
@@ -979,9 +996,9 @@ export class WorkspaceGateway extends RemoteService {
   }
 
   /**
-   * 交付卡片里的文件 → 远程路径（不是远程工作区文件返回 null，浏览器交还宿主处理）。
-   * 读事件与宿主 /api/present.open 同一个入口（sessionQuery.readEvent），校验规则同宿主 isPresentedData / isPresentedFile；
-   * 路径换算与远程 present（agent/present-tool.ts）一致：toRemotePath 抛错 = 本机文件。
+   * 交付卡片里的文件 → 远程文件（不是远程工作区文件返回 null，浏览器交还宿主处理）。
+   * 读事件与宿主 /api/present.open 同一个入口（sessionQuery.readEvent），校验规则同宿主 isPresentedData / isPresentedFile。
+   * 路径一律取事件里已解析好的 uri（远程 present 写入时就定了终值），这里不重算、不反查。
    */
   presentedFile(input: In<'presentedFile'>): Out<'presentedFile'> {
     return this.guard(async () => {
@@ -990,32 +1007,79 @@ export class WorkspaceGateway extends RemoteService {
         | undefined
       if (query === undefined) return { remote: null }
       const read = (await query.readEvent({ sessionId: input.sessionId, seq: input.seq, before: 0, after: 0 }, AbortSignal.timeout(10_000))) as
-        | { target?: { type?: unknown; data?: unknown }; session?: { cwd?: unknown } }
+        | { target?: { type?: unknown; data?: unknown } }
         | undefined
       const data = read?.target?.type === 'deliverables/presented' ? (read.target.data as { turn?: unknown; callId?: unknown; files?: unknown }) : undefined
       // 与宿主 isPresentedData 同样的校验。
       const validTurn = typeof data?.turn === 'number' && Number.isSafeInteger(data.turn) && data.turn >= 1
       if (data === undefined || !validTurn || typeof data.callId !== 'string' || data.callId === '' || !Array.isArray(data.files)) return { remote: null }
-      const file = data.files[input.index] as ({ path?: unknown } & Record<string, unknown>) | undefined
+      const file = data.files[input.index] as ({ path?: unknown; uri?: unknown } & Record<string, unknown>) | undefined
       if (typeof file?.path !== 'string' || file.path.trim() === '') return { remote: null }
-      const binding = this.rt.bindings.resolve(typeof read?.session?.cwd === 'string' ? read.session.cwd : undefined)
-      if (binding === undefined) return { remote: null }
-      let remotePath: string
-      // 事件里的路径是模型给的 exec 视角，侧栏按 SFTP 视角打开（issue #17）；只凭登记换算，不为此连主机。
-      const view = bindingPathView(binding)
-      try {
-        remotePath = toRemotePath({ ...binding, remotePath: execRootOf(binding) }, file.path)
-      } catch {
-        return { remote: null }
-      }
-      remotePath = sftpFromEither(view.prefix, remotePath)
-      // 远程 present 写入的事件带远程标记：以它为准（与分类时的结论一致，含工作区根以外的远程路径）。
-      if (file[REMOTE_MARKER] === binding.hostId) return { remote: { hostId: binding.hostId, remotePath } }
-      // 没有标记（宿主原实现写的、或旧版本写的）：只有落在远程工作区根内才当远程文件 ——
-      // macOS / Linux 宿主上交还宿主的本机文件（/Users/me/a.png）也以 / 开头，不能据此误判。
-      if (insideRoot(binding.remotePath, remotePath)) return { remote: { hostId: binding.hostId, remotePath } }
-      return { remote: null }
+      const parsed = typeof file.uri === 'string' ? parsePathUri(file.uri) : undefined
+      if (parsed === undefined || parsed.hostKey === LOCAL_HOST_KEY) return { remote: null }
+      return { remote: { hostId: parsed.hostKey, remotePath: parsed.absPath, uri: file.uri as string } }
     })
+  }
+
+  /**
+   * 会话所属工作区（浏览器 / 移动端据此拿根目录，不做任何推导）。
+   * 与 agent/register.ts 同口径：会话 cwd → resolveWorkspacePath 解析出的 (hostKey, 绝对根)。
+   */
+  workspaceRoots(input: In<'workspaceRoots'>): Out<'workspaceRoots'> {
+    return this.guard(async () => {
+      const all = this.remoteRootViews()
+      const ctx = await this.sessionRootContext(input.sessionId)
+      if (ctx === undefined) return { root: null, all }
+      // 根目录同样走唯一解析器（本机工作区也在这条路径上，不另写一套）。
+      const resolved = resolveWorkspacePath(ctx.roots, ctx.own, ctx.own.localPath)
+      const root = rootViewOf(resolved.hostKey, resolved.absPath, ctx.own)
+      if (ctx.binding === undefined) all.push(root)
+      return { root, all }
+    })
+  }
+
+  /**
+   * 会话的工作区上下文：全部已登记工作区 + 该会话所属工作区（cwd → 绑定，查不到就是本机工作区）。
+   * 网关里所有「输入路径 → 绝对终值」都从这里起步，再交给 resolveWorkspacePath，不另写根拼接。
+   */
+  private async sessionRootContext(sessionId: string): Promise<{ roots: WorkspaceRoot[]; own: WorkspaceRoot; binding: Binding | undefined } | undefined> {
+    const cwd = await this.sessionCwd(sessionId)
+    if (cwd === undefined) return undefined
+    const binding = this.rt.bindings.resolve(cwd)
+    // 会话 cwd 是占位目录的子目录时也归到工作区根（不按子目录另立工作区）。
+    const own: WorkspaceRoot =
+      binding === undefined ? { localPath: cwd, remoteRoot: toLocalPosixRoot(cwd), title: path.basename(cwd) || cwd } : toWorkspaceRoot(binding)
+    return { roots: [...this.rt.bindings.list().map(toWorkspaceRoot), own], own, binding }
+  }
+
+  /**
+   * 宿主文件资源地址（dsh-resource://file/…，聊天里的 Markdown 链接 / @ 引用）→ 本插件终值 URI。
+   * 浏览器不解析这类地址的路径（相对路径的基准是会话占位目录，规则只在宿主）；
+   * 会话不属于本插件时返回 null，地址交还宿主处理。
+   */
+  resolveResource(input: In<'resolveResource'>): Out<'resolveResource'> {
+    return this.guard(async () => {
+      const parsed = parseFileAddress(input.address)
+      if (parsed === undefined) return { uri: null }
+      // 这里只认「哪个会话 + 地址里的路径」，不判断绝对 / 相对：那是 resolveWorkspacePath 的事。
+      const sessionId = parsed.scope === 'session' ? parsed.sessionId : input.sessionId
+      if (sessionId === undefined) return { uri: null }
+      const ctx = await this.sessionRootContext(sessionId)
+      if (ctx === undefined) return { uri: null }
+      // 空路径 = 会话工作区根本身。
+      const target = parsed.path === '' ? ctx.own.localPath : parsed.path
+      try {
+        return { uri: uriOf(resolveWorkspacePath(ctx.roots, ctx.own, target)) }
+      } catch {
+        // 远程工作区里的本机盘符路径等：不属于本插件，交还宿主。
+        return { uri: null }
+      }
+    })
+  }
+
+  /** workspaceRoots 的 all：全部远程工作区（当前本机工作区按会话 cwd 另算，见 workspaceRoots）。 */
+  private remoteRootViews(): WorkspaceRootView[] {
+    return this.rt.bindings.list().map((b) => rootViewOf(b.hostId, b.remotePath, toWorkspaceRoot(b)))
   }
 
   /**
@@ -1074,17 +1138,17 @@ export class WorkspaceGateway extends RemoteService {
       const last = got.events[got.events.length - 1] as { seq?: unknown } | undefined
       const key = `${got.live ? 'live' : 'cold'}:${got.events.length}:${String(last?.seq)}:${cwd ?? ''}`
       if (cached !== undefined && cached.key === key) return cached.result
-      const binding = this.rt.bindings.resolve(cwd)
+      const ctx = await this.sessionRootContext(input.sessionId)
+      // 与其它入口同一套规则：输入路径 → 绝对终值一律走 resolveWorkspacePath（不再自己拼 cwd）。
       const resolve = (raw: string): string | undefined => {
+        if (ctx === undefined) return undefined
         try {
-          if (binding !== undefined) return toRemotePath(binding, raw)
-          const abs = path.isAbsolute(raw) || /^[A-Za-z]:[\\/]/.test(raw) ? path.resolve(raw) : cwd === undefined ? undefined : path.resolve(cwd, raw)
-          return abs === undefined ? undefined : toLocalPosix(abs)
+          return resolveWorkspacePath(ctx.roots, ctx.own, raw).absPath
         } catch {
           return undefined
         }
       }
-      const result = foldAiChanges(got.events, resolve, { remote: binding !== undefined })
+      const result = foldAiChanges(got.events, resolve, { remote: ctx?.binding !== undefined })
       this.aiCache.set(input.sessionId, { key, result })
       // 只留最近用过的少量会话，避免长时间运行时缓存无限增长。
       if (this.aiCache.size > 32) this.aiCache.delete(this.aiCache.keys().next().value as string)

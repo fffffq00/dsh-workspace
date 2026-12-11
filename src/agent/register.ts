@@ -16,6 +16,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { WorkspaceRuntime } from '../runtime.js'
 import type { BindingStore, RemoteBinding } from '../workspace/bindings.js'
 import { execRootOf, isLocalHostPath, pathKey } from '../workspace/bindings.js'
+import { localWorkspaceRoot, workspaceRootOf, workspaceRootsOf } from '../workspace/path-resolver.js'
 import { ensureExecRoot } from '../ssh/path-view.js'
 import { SshAgentBackend, type AgentBackend } from './backend.js'
 import type { PreimageStore } from './preimages.js'
@@ -36,7 +37,7 @@ import { UPLOAD_TOOL_NAME, uploadToolDefinition, type UploadDeps } from './uploa
 import type { JobRegistryLike } from './remote-jobs.js'
 import type { AttachmentService } from './upload-source.js'
 import { createRemotePresent, type PresentExec, type TurnBoundarySource } from './present-tool.js'
-import { openToolDefinition, type OpenToolDeps } from './open-tool.js'
+import { openToolDefinition, type OpenSession, type OpenToolDeps } from './open-tool.js'
 import { BS_OPEN_TOOL_NAME, OPEN_TOOL_NAME } from '../wire/open-in-sidebar.js'
 
 interface ToolDefinitionLike {
@@ -260,12 +261,22 @@ export function mountAgentTools(ctx: Context, deps: AgentToolsDeps): () => void 
   const openSwitch = deps.defineTool !== undefined ? deps.openInSidebar : undefined
   /** 每个 Agent 的 open_in_sidebar 清理函数（撤销偏好订阅与注册）。 */
   const openOffs = new Map<AgentLike, () => void>()
+  /**
+   * 会话 cwd → 工作区根（exec 视角：模型给的路径就是这个视角）。
+   * 这里只做「cwd 属于哪个已登记工作区」的查找，路径规则一律交给 workspace/path-resolver.ts。
+   */
+  const openSession = (cwd: string | undefined): OpenSession | undefined => {
+    const binding = deps.bindings.resolve(cwd)
+    if (binding !== undefined) return { root: workspaceRootOf(binding, 'exec'), binding }
+    if (cwd === undefined || cwd === '') return undefined
+    return { root: localWorkspaceRoot(cwd) }
+  }
   const openDeps: OpenToolDeps = {
-    // 模型给的路径是 exec 视角：相对路径按 exec 根解析，交给侧栏前再换回 SFTP 视角。
-    resolveBinding: (cwd) => {
-      const b = deps.bindings.resolve(cwd)
-      return b === undefined ? undefined : { ...b, remotePath: execRootOf(b) }
+    // 登记表是活的（会话期间可能新增工作区），所以每次执行现算；会话自己的根由 executeOpen 补进 roots。
+    get roots() {
+      return workspaceRootsOf(deps.bindings.list(), [], 'exec')
     },
+    resolveSession: openSession,
     remoteStat: (binding, p) => backendFor(binding).stat(p),
     ...(clientPath !== undefined ? { clientPath } : {})
   }
@@ -444,6 +455,8 @@ export function mountAgentTools(ctx: Context, deps: AgentToolsDeps): () => void 
        * 所以先用登记值，探测完成后原地更新 —— env 与 present 持有的是同一个对象。
        */
       const view: RemoteBinding = { ...binding, remotePath: execRootOf(binding) }
+      /** present 用的工作区根（exec 视角）：解析后由 present 自己换回 SFTP 视角写 URI。 */
+      const viewRoot = workspaceRootOf(view)
       // ctx.jobs 由 @deepseek-ai/dsh-jobs-local 提供（dsh-base 默认装配）；没装时后台执行保持不可用。
       const jobs = c.get('jobs') as JobRegistryLike | undefined
       const env = envFor(view, caps, jobs)
@@ -582,7 +595,9 @@ export function mountAgentTools(ctx: Context, deps: AgentToolsDeps): () => void 
         const projections = c.get('sessionProjections') as TurnBoundarySource | undefined
         if (builtin === undefined || typeof projections?.stateOf !== 'function' || typeof scoped.on !== 'function') return false
         const present = createRemotePresent({
-          binding: view,
+          // 全部已登记工作区（exec 视角，与模型输入同一口径）+ 本会话的根。
+          roots: [viewRoot, ...workspaceRootsOf(deps.bindings.list(), [], 'exec')],
+          root: viewRoot,
           backend: env.backend,
           projections,
           builtinExecute: (args, exec) => builtin.execute(args, exec)

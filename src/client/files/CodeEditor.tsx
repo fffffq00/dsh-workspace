@@ -9,6 +9,7 @@ import type { Translate } from '../context.js'
 import { isLight, onHostThemeChange, resolveColor } from '../terminal/theme.js'
 import { useEditorPref } from '../editor-prefs.js'
 import { checkMonacoLayout, ensureMonacoCss, languageFor, languageOptions, loadMonaco, type AssetFetcher, type Monaco } from './monaco-loader.js'
+import { encodePathUri } from '../../wire/path-uri.js'
 
 interface CodeEditorProps {
   t: Translate
@@ -126,7 +127,8 @@ export function CodeEditor(props: CodeEditorProps) {
         const language = languageFor(monaco, name, firstLine)
         modelSeq += 1
         // 每个编辑器独占一个带序号的模型 URI：同一文件重新打开不会撞上旧模型。
-        model = monaco.editor.createModel(props.content, language, monaco.Uri.parse(`dshws://${modelSeq}${encodeURI(props.path)}`))
+        // 这是 Monaco 内部模型标识，不是侧栏资源地址；仍然走唯一编解码，不手拼 scheme。
+        model = monaco.editor.createModel(props.content, language, monaco.Uri.parse(encodePathUri(`editor-${modelSeq}`, props.path)))
         savedVersion = model.getAlternativeVersionId()
         editor = monaco.editor.create(hostRef.current, {
           model,

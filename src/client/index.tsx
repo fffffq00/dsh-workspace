@@ -19,6 +19,7 @@ import { installAppearance } from './appearance.js'
 import { workspaceService } from './sidebar/open-in-sidebar.js'
 import { registerMemoryTab } from './memory/register.js'
 import { registerMobileShell } from './mobile/register.js'
+import { mountWorkspaceProperties } from './workspace/register-properties.js'
 
 export type { DshWorkspaceService, OpenFileOptions, WorkspaceTabKind } from './sidebar/open-in-sidebar.js'
 
@@ -141,6 +142,18 @@ export function apply(ctx: ClientContext): void {
       GlobalServerStatus as never
     )
   )
+
+  // 原生工作区行三点菜单的「属性」：菜单项点开时才读数据，弹窗挂在 shell.overlay 上。
+  // 宿主没有 contextMenus 服务（旧版）时注册为空操作，其余功能不受影响。
+  ctx.effect(() => {
+    const log = (message: string, error?: unknown): void => console.warn(`[dsh-workspace] ${message}`, error ?? '')
+    try {
+      return mountWorkspaceProperties(ctx, t, api, log)
+    } catch (error) {
+      log('工作区「属性」接入失败', error)
+      return undefined
+    }
+  }, 'dsh-workspace: workspace properties')
 
   // 安装新版本时宿主会重载本插件的浏览器端代码，「远程工作区」页面被关回会话、「升级完成」提示随之丢失。
   // 开始安装时留了标记：重载后直接回到全局配置，由更新卡片弹出重启提示（见 page/update-flag.ts）。

@@ -23,10 +23,11 @@ import { useEditorPref } from '../editor-prefs.js'
 import { isLight, resolveColor } from '../terminal/theme.js'
 import { DiffView } from './DiffView.js'
 import { markdownDocument } from './markdown.js'
-import { RemoteFileViewer, type SidebarBodyProps } from './RemoteFileTab.js'
+import type { SidebarBodyProps } from './RemoteFileTab.js'
+import { RemoteFileViewer } from './RemoteFileView.js'
 import { copyText, relativeTo, showFloat, useContextMenu, type MenuItem } from './ContextMenu.js'
 import { RenameInput, useRemoteFileMenu } from './file-menu.js'
-import { displayPath } from './remote-index.js'
+import { displayPath, rpcHostIdOf } from '../workspace/root-view.js'
 import { useLocalSupport } from './host-support.js'
 import { AiChangesView } from './AiChangesView.js'
 import { refreshAiChanges, repoRelative, turnCount, useAiChanges, type AiScope } from './ai-changes.js'
@@ -75,10 +76,21 @@ function relTime(ms: number): string {
 }
 
 export function GitTab(props: SidebarBodyProps) {
-  const { t, api, index, sessionId } = props
+  const { t, api, roots, sessionId } = props
   const [, setVersion] = useState(0)
-  useEffect(() => index.subscribe(() => setVersion((v) => v + 1)), [index])
-  const workspace = index.workspaceFor(sessionId)
+  useEffect(() => roots.subscribe(() => setVersion((v) => v + 1)), [roots])
+  // 工作区根只有一个来源：宿主 RPC workspaceRoots（会话变化时重新拉取），浏览器不推导。
+  useEffect(() => {
+    void roots.refresh(sessionId)
+  }, [roots, sessionId])
+  const rootView = roots.rootOf(sessionId)
+  const workspace = useMemo(
+    () =>
+      rootView === undefined
+        ? undefined
+        : { hostId: rpcHostIdOf(rootView, sessionId), remotePath: rootView.root, title: rootView.title, local: rootView.remoteHost === undefined },
+    [rootView, sessionId]
+  )
   const support = useLocalSupport(api, workspace?.local === true)
   // 依赖用主机 + 目录这两个字符串，而不是 workspace 对象：对象换了但内容没变时，
   // 不应让 call / refresh 等回调变化 —— 它们一变就会触发重载并清掉右侧已打开的预览。
