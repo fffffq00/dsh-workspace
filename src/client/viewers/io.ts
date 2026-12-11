@@ -28,8 +28,12 @@ export interface FileIO {
   write(content: string, expectedMtime: number | undefined): Promise<{ size: number; mtime: number }>
   /** 预览路由地址（令牌绑定工作区根）；工作区外的本机文件没有，返回 undefined（调用方改走内联）。 */
   previewUrl(p: string, trusted?: boolean): Promise<string | undefined>
-  /** 流式读取地址（支持 Range；inline=1 时图片 / 音视频 / PDF 按真实类型返回）。 */
-  streamUrl(): string
+  /**
+   * 流式读取地址（支持 Range）。
+   * @param p 目标文件，缺省是当前文件
+   * @param inline true（缺省）时图片 / 音视频 / PDF 按真实类型内联返回；false 时一律按附件下载
+   */
+  streamUrl(p?: string, inline?: boolean): string
   download(): void
 }
 
@@ -63,7 +67,7 @@ export function fileIO(api: WorkspaceApi, hostId: string, path: string): FileIO 
         throw error
       }
     },
-    streamUrl: () => `${downloadUrl(hostId, path)}&inline=1`,
+    streamUrl: (p = path, inline = true) => `${downloadUrl(hostId, p)}${inline ? '&inline=1' : ''}`,
     download: () => startDownload(hostId, path)
   }
 }

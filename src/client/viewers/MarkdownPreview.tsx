@@ -20,7 +20,7 @@ import { fallbackReader, inlineHtml, type DataReader } from '../sidebar/inline-p
 import { enhanceMarkdownBody, frontMatterHtml, renderMarkdownBody, type MarkdownExtras, type TocItem } from './markdown-render.js'
 import { loadViewerEntry } from './lazy-load.js'
 import { insertIntoComposer, quoteForChat } from './composer.js'
-import { resolveMdLink } from '../sidebar/md-link.js'
+import { linkActionOf, rawHrefOf, rewriteLinks } from '../sidebar/md-link.js'
 import type { FileIO } from './io.js'
 
 interface MarkdownPreviewProps {
@@ -66,6 +66,20 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
   const [zoom, setZoom] = useState<{ svg: string } | null>(null)
   const cache = useMemo(() => new Map<string, string>(), [])
   const docReady = useRef(false)
+
+  /**
+   * 把正文里的相对文件链接改写成 SFTP 下载地址（原始 href 存进 data-dshws-href）。
+   * 右键「复制链接地址 / 在新标签页中打开 / 链接另存为」读的是 DOM href，改写后拿到的是可下载的绝对地址；
+   * 左键点击仍读原始 href，在右侧栏预览（见下面的点击委托）。
+   * 外链与页内锚点不改写。
+   */
+  const rewriteDocLinks = (doc: Document): void => {
+    rewriteLinks(doc, {
+      currentAbsPath: path,
+      root,
+      downloadUrl: (absPath) => io.streamUrl(absPath, false)
+    })
+  }
 
   // 带缓存的内联读取器：每次重渲染（保存 / 刷新）都会走内联，同一张图片只取一次。
   const reader = useMemo<DataReader>(() => {
@@ -114,8 +128,11 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
         if (baseHref === null) html = await inlineHtml(html, path, root, reader).catch(() => html)
         if (!alive) return
         const doc = frameRef.current?.contentDocument
-        if (docReady.current && doc?.body !== undefined && doc.body !== null) doc.body.innerHTML = html
-        else setSrcDoc(markdownPage(html, baseHref ?? undefined, dark))
+        if (docReady.current && doc?.body !== undefined && doc.body !== null) {
+          doc.body.innerHTML = html
+          // 正文刚换过：重新改写链接（iframe 已就绪，不需要重建整页）。
+          rewriteDocLinks(doc)
+        } else setSrcDoc(markdownPage(html, baseHref ?? undefined, dark))
       })()
     }, srcDoc === null ? 0 : 250)
     return () => {
@@ -137,6 +154,8 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
     const doc = frame?.contentDocument
     if (frame === null || doc === null || doc === undefined) return
     docReady.current = true
+    // 首帧 srcDoc 里的链接也要改写（正文替换时的那次改写只在 iframe 已就绪时发生）。
+    rewriteDocLinks(doc)
     const updateQuote = (): void => {
       const sel = doc.getSelection()
       const text = sel?.toString().trim() ?? ''
@@ -163,21 +182,22 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
       }
       const a = target?.closest?.('a[href]') as HTMLAnchorElement | null | undefined
       if (a === null || a === undefined) return
-      const href = a.getAttribute('href') ?? ''
-      const link = resolveMdLink(href, path, root)
-      if (link.kind === 'ignore') return
+      // 必须用原始 href：相对文件链接的 DOM href 已被换成下载地址，
+      // 拿下载地址去解析会被当成外链而在浏览器里打开。
+      const action = linkActionOf(rawHrefOf(a), path, root)
+      if (action.kind === 'ignore') return
       // 沙箱 iframe 里导航会变成空白页：所有已知链接都必须先 preventDefault。
       e.preventDefault()
-      if (link.kind === 'anchor') {
-        doc.getElementById(link.id)?.scrollIntoView({ block: 'start' })
+      if (action.kind === 'scroll') {
+        doc.getElementById(action.id)?.scrollIntoView({ block: 'start' })
         return
       }
-      if (link.kind === 'external') {
-        window.open(link.href, '_blank', 'noopener,noreferrer')
+      if (action.kind === 'external') {
+        window.open(action.href, '_blank', 'noopener,noreferrer')
         return
       }
       // 相对文件链接 / 工作区绝对路径：交给侧栏打开，不在预览里导航。
-      props.openLink?.(link.path)
+      props.openLink?.(action.path)
     })
   }
 
